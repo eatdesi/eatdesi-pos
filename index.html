@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v520</title>
+<title>eatDeSi POS v521</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
@@ -10430,6 +10430,35 @@ function BonModal({
     .filter(i => i.qty > 0);
   const neuKueche = nurNeu(foodItems, "gedrucktK");
   const neuBar    = nurNeu(drinkItems, "gedrucktB");
+  /* ═══ v521: EINE NOTIZ IST AUCH EINE AENDERUNG ═══
+     nurNeu vergleicht nur MENGEN. Schreibt der Kellner "ohne Zwiebeln"
+     an einen Artikel, der schon in der Kueche ist, bleibt die Menge
+     gleich - der Artikel faellt aus dem Druck, und die Notiz erreicht
+     die Kueche nie. Genau das ist passiert.
+     Solche Artikel kommen jetzt als AENDERUNG auf den Bon. Entscheidend
+     ist, dass sie NICHT wie eine neue Bestellung aussehen: sonst steht
+     das Gericht zweimal auf dem Pass. Deshalb ein eigener, deutlich
+     abgesetzter Block mit dem Hinweis "nicht neu zubereiten". */
+  const nurGeaendert = (liste, feld) => (liste || [])
+    .filter(i => (i[feld] || 0) > 0)
+    .filter(i => String(i.kitchenNote || "") !== String(i[feld + "Notiz"] || ""))
+    .map(i => ({ ...i, qty: i[feld] || 0 }));
+  const aendKueche = nurGeaendert(foodItems, "gedrucktK");
+  const aendBar    = nurGeaendert(drinkItems, "gedrucktB");
+  const aenderungsBlock = (liste) => {
+    if (!liste || !liste.length) return "";
+    return `<div class="line"></div>`
+      + `<div class="bold center" style="font-size:18px;margin:6px 0 2px">** AENDERUNG **</div>`
+      + `<div class="center" style="font-size:14px;margin-bottom:4px">NICHT neu zubereiten</div>`
+      + `<div>&nbsp;</div>`
+      + liste.map(i =>
+          `<div class="bold" style="font-size:20px;margin:6px 0 2px">${i.qty}× ${i.nr}. ${i.name}</div>`
+          + (i.kitchenNote
+              ? `<div style="font-size:16px;margin-bottom:2px">NEU: ${window.belksEscapeHtml(i.kitchenNote)}</div>`
+              : `<div style="font-size:16px;margin-bottom:2px">Notiz entfernt</div>`)
+          + `<div>&nbsp;</div>`
+        ).join("");
+  };
   const hasDelivery = customerStreet || customerCity;
   const deliveryBlock = hasDelivery ? `
     <div class="line"></div>
@@ -10639,7 +10668,9 @@ function BonModal({
   const printKuche = () => {
     if (!foodItems.length) return;
     let liste = neuKueche;
-    if (!liste.length) {
+    /* v521: Eine offene Aenderung ist Grund genug zu drucken - dann
+       darf nicht nachgefragt werden, ob alles neu gedruckt wird. */
+    if (!liste.length && !aendKueche.length) {
       if (!window.confirm("Die K\xFCche hat schon alles bekommen.\n\nAlles noch einmal drucken? (z.B. wenn der Bon verloren ging)")) return;
       liste = foodItems;
     }
@@ -10651,14 +10682,14 @@ function BonModal({
         `<div class="bold" style="font-size:22px;margin:6px 0 2px">${i.qty}× ${i.nr}. ${i.name}</div>${i.note ? `<div style="color:green;font-size:16px;margin-bottom:2px">→ ${window.belksEscapeHtml(i.note)}</div>` : ""}${i.kitchenNote ? `<div style="color:blue;font-size:16px;margin-bottom:2px">📝 ${window.belksEscapeHtml(i.kitchenNote)}</div>` : ""}<div>&nbsp;</div>`
       ).join("")
     ).join("");
-    doPrint(kvBonHtml("🍳 KÜCHE — SPEISEN", lines));
+    doPrint(kvBonHtml("🍳 KÜCHE — SPEISEN", lines + aenderungsBlock(aendKueche)));
     setPrinted(p => ({ ...p, kuche: true }));
     if (onGedruckt) onGedruckt("K");
   };
   const printBar = () => {
     if (!drinkItems.length) return;
     let liste = neuBar;
-    if (!liste.length) {
+    if (!liste.length && !aendBar.length) {
       if (!window.confirm("Die Bar hat schon alles bekommen.\n\nAlles noch einmal drucken? (z.B. wenn der Bon verloren ging)")) return;
       liste = drinkItems;
     }
@@ -10670,7 +10701,7 @@ function BonModal({
         `<div class="bold" style="font-size:22px;margin:6px 0 2px">${i.qty}× ${i.nr}. ${i.name}</div>${i.note ? `<div style="color:green;font-size:16px;margin-bottom:2px">→ ${window.belksEscapeHtml(i.note)}</div>` : ""}<div>&nbsp;</div>`
       ).join("")
     ).join("");
-    doPrint(kvBonHtml("🍺 BAR — GETRÄNKE", lines));
+    doPrint(kvBonHtml("🍺 BAR — GETRÄNKE", lines + aenderungsBlock(aendBar)));
     setPrinted(p => ({ ...p, bar: true }));
     if (onGedruckt) onGedruckt("B");
   };
@@ -10926,7 +10957,7 @@ function BonModal({
       textAlign: "center"
     }
   }, "\uD83C\uDF73", /*#__PURE__*/React.createElement("br", null), "K\xFCche",
-     neuKueche.length ? (" +" + neuKueche.reduce((a,i)=>a+i.qty,0)) : (printed.kuche || foodItems.length ? " ✓" : "")),
+     neuKueche.length ? (" +" + neuKueche.reduce((a,i)=>a+i.qty,0)) : (aendKueche.length ? " ✎" : (printed.kuche || foodItems.length ? " ✓" : ""))),
      drinkItems.length > 0 && /*#__PURE__*/React.createElement("button", {
     onClick: printBar,
     style: {
@@ -10942,7 +10973,7 @@ function BonModal({
       textAlign: "center"
     }
   }, "\uD83C\uDF7A", /*#__PURE__*/React.createElement("br", null), "Bar",
-     neuBar.length ? (" +" + neuBar.reduce((a,i)=>a+i.qty,0)) : " ✓")), /*#__PURE__*/React.createElement("button", {
+     neuBar.length ? (" +" + neuBar.reduce((a,i)=>a+i.qty,0)) : (aendBar.length ? " ✎" : " ✓"))), /*#__PURE__*/React.createElement("button", {
     onClick: onPay,
     style: {
       padding: 13,
@@ -25093,6 +25124,10 @@ function _bewHtml(items, total, label, fmt80, F) {
   var fz    = F.zusatz  || (_isBWb?'Fusion Kitchen & Grill':'');
   var fstr  = F.strasse || (_isBWb?'Brunnenallee 30':'');
   var fpo   = F.plzOrt  || (_isBWb?'34537 Bad Wildungen':'');
+  /* v521: Ortsname ohne Postleitzahl, fuer das Ortsfeld und den
+     Stempel. Beide standen fest auf "Bad Wildungen" - auf einem
+     Beleg fuers Finanzamt ist ein falscher Ort keine Kleinigkeit. */
+  var fort  = String(fpo).replace(/^\s*\d{5}\s*/, '').trim();
   var ftel  = F.phone   || (_isBWb?'05621 9449087':'');
   var fstNr = F.stNr    || '';
   var fust  = F.ust     || '';
@@ -25155,7 +25190,7 @@ function _bewHtml(items, total, label, fmt80, F) {
     + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:12px">'
     +   '<div>'
     +     '<div style="font-size:10px;color:#555;font-weight:bold;text-transform:uppercase;margin-top:10px">Ort und Datum</div>'
-    +     '<div style="border-bottom:1px solid #333;min-height:24px;padding:2px 4px;margin-bottom:7px">Bad Wildungen, ' + d + '</div>'
+    +     '<div style="border-bottom:1px solid #333;min-height:24px;padding:2px 4px;margin-bottom:7px">' + (fort ? fort + ', ' : '') + d + '</div>'
     +     '<div style="font-size:10px;color:#555;font-weight:bold;text-transform:uppercase;margin-top:10px">Anlass der Bewirtung</div>'
     +     '<div style="border-bottom:1px solid #333;min-height:24px;margin-bottom:7px">&nbsp;</div>'
     +     '<div style="font-size:10px;color:#555;font-weight:bold;text-transform:uppercase;margin-top:10px">Name des Bewirtenden</div>'
@@ -25187,7 +25222,7 @@ function _bewHtml(items, total, label, fmt80, F) {
     +         '<ellipse cx="30" cy="22" rx="24" ry="16" fill="none" stroke="#1a5276" stroke-width="1"/>'
     +         '<text x="30" y="18" text-anchor="middle" font-family="Arial" font-size="5.5" font-weight="bold" fill="#1a5276">eatDeSi</text>'
     +         '<text x="30" y="24" text-anchor="middle" font-family="Arial" font-size="4" fill="#1a5276">'+String(fz||'').replace(/&/g,'&amp;')+'</text>'
-    +         '<text x="30" y="30" text-anchor="middle" font-family="Arial" font-size="3.5" fill="#1a5276">Bad Wildungen</text>'
+    +         '<text x="30" y="30" text-anchor="middle" font-family="Arial" font-size="3.5" fill="#1a5276">'+String(fort||'').replace(/&/g,'&amp;')+'</text>'
     +         '<path d="M18 36 Q22 28 26 32 Q30 36 34 26 Q38 18 42 30" fill="none" stroke="#1a5276" stroke-width="1.5" stroke-linecap="round"/>'
     +       '</svg>'
     +       '<div style="font-size:9px;color:#1a5276;font-style:italic;text-align:left;line-height:1.4">'
@@ -25318,6 +25353,10 @@ function BewirtungButtons(props) {
     email:   firma.firmaEmail   || '',
     web:     firma.firmaWeb     || 'www.eatdesi-bw.de',
   };
+  /* v521: Der Ort kommt aus den Firmendaten des Standorts, nicht mehr
+     aus dem Quelltext. Fritzlar und Felsberg standen sonst mit
+     "Bad Wildungen" auf dem Bewirtungsbeleg. */
+  var ortName = String(F.plzOrt || '').replace(/^\s*\d{5}\s*/, '').trim();
   var _s = React.useState(false);
   var showBew = _s[0]; var setShowBew = _s[1];
   var _e = React.useState('');
@@ -25415,7 +25454,7 @@ function BewirtungButtons(props) {
     doc.setFont('helvetica','bold'); doc.setFontSize(10); doc.setTextColor(60,60,60);
     doc.text('Angaben zur Bewirtung (bitte ausf\u00fcllen):', lm, y); y += 7;
     var fields = [
-      ['Ort und Datum der Bewirtung', 'Bad Wildungen, ' + fmtD(now)],
+      ['Ort und Datum der Bewirtung', (ortName ? ortName + ', ' : '') + fmtD(now)],
       ['Anlass der Bewirtung', ''],
       ['Name des Bewirtenden', ''],
       ['Firma / Unternehmen', ''],
@@ -25470,13 +25509,40 @@ function BewirtungButtons(props) {
     return doc;
   };
 
+  /* \u2550\u2550\u2550 v521: EINE STELLE ENTSCHEIDET, WAS AUSGELIEFERT WIRD \u2550\u2550\u2550
+     generatePdf() baute seit jeher eine saubere A4-Seite - Tabelle,
+     Summen, Ausfuellfelder, Unterschriftszeilen -, wurde aber von
+     NIEMANDEM aufgerufen. Speichern und Mail verschickten stattdessen
+     eine HTML-Datei, die im Mailprogramm wie loser Text aussieht.
+
+     Hier wird sie endlich benutzt. jsPDF kommt aus dem Netz; ist es
+     nicht da (schlechtes WLAN im Lokal), faellt die Kasse auf HTML
+     zurueck UND sagt es - der Kellner steht nie mit leeren Haenden da,
+     weiss aber, warum es diesmal kein PDF ist. */
+  var belegDatei = function() {
+    var datum = fmtD(new Date()).replace(/\./g, '-');
+    try {
+      var doc = generatePdf();
+      if (doc) {
+        return { blob: doc.output('blob'), name: 'Bewirtungsbeleg_' + datum + '.pdf',
+                 typ: 'application/pdf', istPdf: true };
+      }
+    } catch (e) {
+      console.warn('v521 PDF fehlgeschlagen, HTML als Rueckfall:', e);
+    }
+    var html = _bewHtml(items, total, label, false, F);
+    return { blob: new Blob([html], { type: 'text/html;charset=utf-8' }),
+             name: 'Bewirtungsbeleg_' + datum + '.html',
+             typ: 'text/html', istPdf: false };
+  };
+
   var sendEmail = function() {
     setBewStatus('\uD83D\uDCE7 Beleg wird vorbereitet...');
     try {
-      var html = _bewHtml(items, total, label, false, F);
-      var fileName = 'Bewirtungsbeleg_' + fmtD(new Date()).replace(/\./g,'-') + '.html';
-      var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-      var file = new File([blob], fileName, { type: 'text/html' });
+      var d = belegDatei();
+      var fileName = d.name;
+      var blob = d.blob;
+      var file = new File([blob], fileName, { type: d.typ });
 
       // Web Share API with file - Android opens share sheet with Gmail etc.
       if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -25503,14 +25569,15 @@ function BewirtungButtons(props) {
 
       if (bewEmail) {
         var now = new Date();
-        var subj = 'Bewirtungsbeleg ' + fmtD(now) + ' \u2013 eatDeSi Bad Wildungen';
+        var subj = 'Bewirtungsbeleg ' + fmtD(now) + ' \u2013 ' + F.name + (ortName ? ' ' + ortName : '');
         var bodyText = 'Bewirtungsbeleg ' + label + '\nGesamt: ' + total.toFixed(2) + ' \u20ac\n\nDatei: ' + fileName + ' (in Downloads gespeichert)';
         var mailLink = document.createElement('a');
         mailLink.href = 'mailto:' + encodeURIComponent(bewEmail) + '?subject=' + encodeURIComponent(subj) + '&body=' + encodeURIComponent(bodyText);
         mailLink.style.display = 'none';
         document.body.appendChild(mailLink); mailLink.click(); document.body.removeChild(mailLink);
       }
-      setBewStatus('\u2705 Datei gespeichert \u2192 Downloads \u2192 als Anhang hinzuf\u00fcgen');
+      setBewStatus((d.istPdf ? '\u2705 PDF gespeichert' : '\u26a0\ufe0f Ohne Internet kein PDF \u2013 als HTML gespeichert')
+        + ' \u2192 Downloads \u2192 als Anhang hinzuf\u00fcgen');
     } catch(e) { setBewStatus('\u26a0\uFE0F Fehler: ' + e.message); }
     setTimeout(function() { setBewStatus(''); }, 8000);
   };
@@ -25518,13 +25585,13 @@ function BewirtungButtons(props) {
   var savePdf = function() {
     setBewStatus('\uD83D\uDCE5 Beleg wird erstellt...');
     try {
-      var html = _bewHtml(items, total, label, false, F);
-      var fileName = 'Bewirtungsbeleg_' + fmtD(new Date()).replace(/\./g,'-') + '.html';
-      var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      var d = belegDatei();
+      var fileName = d.name;
+      var blob = d.blob;
 
       // Try Web Share API first (Android native share sheet)
       if (navigator.share && navigator.canShare) {
-        var file = new File([blob], fileName, { type: 'text/html' });
+        var file = new File([blob], fileName, { type: d.typ });
         if (navigator.canShare({ files: [file] })) {
           navigator.share({ files: [file], title: 'Bewirtungsbeleg', text: 'eatDeSi ' + fmtD(new Date()) })
             .then(function() { setBewStatus('\u2705 Geteilt!'); })
@@ -25539,7 +25606,7 @@ function BewirtungButtons(props) {
       a.style.display = 'none';
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(function() { URL.revokeObjectURL(url); }, 3000);
-      setBewStatus('\u2705 Gespeichert: ' + fileName);
+      setBewStatus((d.istPdf ? '\u2705 PDF gespeichert: ' : '\u26a0\uFE0F Ohne Internet kein PDF \u2013 HTML gespeichert: ') + fileName);
     } catch(e) { setBewStatus('\u26a0\uFE0F Fehler: ' + e.message); }
     setTimeout(function() { setBewStatus(''); }, 6000);
   };
@@ -26899,7 +26966,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v520"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v521"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -28426,7 +28493,13 @@ function App() {
      was der Gast NEU dazubestellt. */
   const markiereGedruckt = (tid, feld) => {
     const key = feld === "K" ? "gedrucktK" : "gedrucktB";
-    const setzen = (liste) => (liste || []).map(i => ({ ...i, [key]: i.qty || 0 }));
+    /* v521: Neben der Menge wird auch die Notiz festgehalten, so wie sie
+       gedruckt wurde. Nur so laesst sich beim naechsten Mal erkennen, ob
+       der Kellner sie seither geaendert hat. Ohne diesen Schnappschuss
+       gaelte dieselbe Aenderung bei jedem Druck erneut als offen. */
+    const setzen = (liste) => (liste || []).map(i => ({
+      ...i, [key]: i.qty || 0, [key + "Notiz"]: String(i.kitchenNote || "")
+    }));
     if (String(tid).startsWith("ta_")) {
       const taId = parseInt(String(tid).replace("ta_", ""));
       setTakeaway(t => t.map(x => window.belksTaIst(x, taId) ? window.belksTaAendern(x, { items: setzen(x.items) }) : x));
