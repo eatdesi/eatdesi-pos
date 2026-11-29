@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v521</title>
+<title>eatDeSi POS v522</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
@@ -25370,9 +25370,23 @@ function BewirtungButtons(props) {
   var openPrint = function(fmt80) {
     var html = _bewHtml(items, total, label, fmt80, F);
     try {
-      printAny(html, 0x00);
-      setPrintStatus('🖨️ Wird gedruckt...');
-      setTimeout(function() { setPrintStatus(''); }, 4000);
+      /* ═══ v522: A4 GEHOERT NICHT AUF DEN THERMODRUCKER ═══
+         Beide Knoepfe gingen bisher ueber printAny() an den Bondrucker.
+         Der 80-mm-Beleg ist dafuer gebaut und kommt sauber heraus. Der
+         A4-Beleg nicht: seine verschachtelten Felder zieht die
+         Thermo-Umwandlung zu EINER Zeile zusammen - auf dem Papier stand
+         "Ort und DatumFritzlar, 29.11.2026Anlass der Bewirtung".
+         A4 geht deshalb an den Druckdialog des Geraets. Dort waehlt der
+         Bediener "Als PDF speichern" - und genau so entsteht das PDF
+         fuers Finanzamt, ohne jede Bibliothek aus dem Internet. */
+      if (fmt80) {
+        printAny(html, 0x00);
+        setPrintStatus('🖨️ Wird gedruckt...');
+      } else {
+        printHtml(html);
+        setPrintStatus('📄 A4 im Druckdialog – dort "Als PDF speichern" wählen');
+      }
+      setTimeout(function() { setPrintStatus(''); }, 6000);
       if (false) {
       } else {
         // Popup blocked - fallback: download as HTML
@@ -25397,7 +25411,11 @@ function BewirtungButtons(props) {
     var tax19 = calcTax19(items);
     var netto = total - tax7 - tax19;
     var jsPDF = window.jspdf ? window.jspdf.jsPDF : (window.jsPDF);
-    if (!jsPDF) { setBewStatus('\u26a0\uFE0F jsPDF nicht geladen \u2013 bitte Internet pr\u00fcfen'); return null; }
+    /* v522: Die alte Meldung schickte den Bediener zur Internetpruefung.
+       Das Tablet ist aber online - die Bibliothek wird nur von der
+       Android-App nicht nachgeladen. Der verlaessliche Weg zum PDF ist
+       ohnehin der Druckdialog, und genau dorthin zeigt die Meldung. */
+    if (!jsPDF) { setBewStatus('\u26a0\uFE0F F\u00fcr ein PDF: "A4 Format" \u2192 Als PDF speichern'); return null; }
     var doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
     var lm = 20; var rm = 190; var y = 20; var lh = 7;
     var W = rm - lm;
@@ -25576,8 +25594,9 @@ function BewirtungButtons(props) {
         mailLink.style.display = 'none';
         document.body.appendChild(mailLink); mailLink.click(); document.body.removeChild(mailLink);
       }
-      setBewStatus((d.istPdf ? '\u2705 PDF gespeichert' : '\u26a0\ufe0f Ohne Internet kein PDF \u2013 als HTML gespeichert')
-        + ' \u2192 Downloads \u2192 als Anhang hinzuf\u00fcgen');
+      setBewStatus(d.istPdf
+        ? '\u2705 PDF gespeichert \u2192 Downloads \u2192 als Anhang hinzuf\u00fcgen'
+        : '\u26a0\ufe0f PDF-Baustein nicht geladen \u2013 HTML gespeichert. F\u00fcr ein PDF: "A4 Format" \u2192 Als PDF speichern');
     } catch(e) { setBewStatus('\u26a0\uFE0F Fehler: ' + e.message); }
     setTimeout(function() { setBewStatus(''); }, 8000);
   };
@@ -25606,7 +25625,9 @@ function BewirtungButtons(props) {
       a.style.display = 'none';
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(function() { URL.revokeObjectURL(url); }, 3000);
-      setBewStatus((d.istPdf ? '\u2705 PDF gespeichert: ' : '\u26a0\uFE0F Ohne Internet kein PDF \u2013 HTML gespeichert: ') + fileName);
+      setBewStatus(d.istPdf
+        ? '\u2705 PDF gespeichert: ' + fileName
+        : '\u26a0\uFE0F PDF-Baustein nicht geladen \u2013 HTML gespeichert. F\u00FCr ein PDF: "A4 Format" \u2192 Als PDF speichern');
     } catch(e) { setBewStatus('\u26a0\uFE0F Fehler: ' + e.message); }
     setTimeout(function() { setBewStatus(''); }, 6000);
   };
@@ -26966,7 +26987,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v521"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v522"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
