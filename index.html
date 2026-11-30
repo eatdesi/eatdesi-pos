@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v524</title>
+<title>eatDeSi POS v525</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8017,6 +8017,84 @@ function belksGleicherTag(a, b){ return belksTagKey(a) === belksTagKey(b); }
    nicht stimmen und dem Finanzamt fehlte die Aufteilung.
    Diese eine Funktion beantwortet fuer JEDE Bestellung: wie viel bar, wie
    viel mit Karte. Alle Berichte fragen ab jetzt hier. */
+/* ═══ v525: "bar" UND "Bar" SIND DIESELBE ZAHLART ═══
+   Die Website schickt die Zahlart klein geschrieben: "bar" und "ec".
+   Die Kasse verglich auf genau "Bar" und "Karte" - also passte nichts,
+   und jede Webshop-Bestellung landete in "sonstiges". Im Tagesbericht
+   stand sie damit im Umsatz, aber weder unter Bar noch unter Karte:
+   86,10 EUR fehlten in der Aufteilung und ein Kassensturz konnte nicht
+   aufgehen. Dieselbe Sorte Fehler wie bei "Getrennt" in v320.
+   Hier steht die Uebersetzung EINMAL. Was nicht Bar oder Karte ist
+   (PayPal, online vorausbezahlt, Getrennt, Storno), bleibt unberuehrt -
+   dieses Geld liegt nicht in der Schublade. */
+function belksZahlartNormal(v){
+  var s = String(v == null ? '' : v).trim().toLowerCase();
+  if(!s) return v;
+  if(s === 'bar' || s === 'cash' || s === 'barzahlung' || s === 'bar bei abholung') return 'Bar';
+  if(s === 'ec' || s === 'karte' || s === 'card' || s === 'ec-karte' || s === 'eckarte'
+     || s === 'ec/karte' || s === 'girocard' || s === 'kartenzahlung' || s === 'debit') return 'Karte';
+  return v;
+}
+window.belksZahlartNormal = belksZahlartNormal;
+
+/* ═══ v525: "HEUTE AUS" — GELESEN, NIE GESCHRIEBEN ═══
+   Geschaltet wird die Verfuegbarkeit im Website-Admin. Sie liegt in der
+   Website-Konfiguration (<standort>_websiteconfig), nicht in der
+   Speisekarte: die Speisekarte gehoert der Kasse und soll sich durch ein
+   "ist gerade aus" nicht veraendern.
+   Die Kasse LIEST nur. Damit gibt es genau einen Schreiber und keinen
+   Konflikt - und der Kellner kann nichts bonieren, was der Gast online
+   schon nicht mehr sieht. */
+window.belksVerf = { cats:{}, items:{}, stand:null, geladen:false };
+
+function belksVerfKey(cat, it){
+  var s = (it && it.nr!=null && String(it.nr).trim()!=='')
+        ? String(it.nr).trim()
+        : String((it&&it.name)||'').trim().toLowerCase();
+  return String(cat||'') + '##' + s;
+}
+/* Ist dieser Artikel gerade NICHT zu haben? */
+function belksIstAus(item, cat){
+  try{
+    var v = window.belksVerf;
+    if(!v || !v.geladen || !item) return false;      /* nichts gelesen -> nichts sperren */
+    var c = cat || item.cat || item._cat;
+    if(!c) return false;
+    if(v.cats && v.cats[c]) return true;
+    return !!(v.items && v.items[belksVerfKey(c, item)]);
+  }catch(e){ return false; }
+}
+window.belksIstAus = belksIstAus;
+
+window.belksVerfLaden = async function(){
+  try{
+    var loc = localStorage.getItem('eatdesi_location_id') ||
+              (window.RESTAURANT && window.RESTAURANT.LOCATION_ID);
+    if(!loc || typeof fetch !== 'function') return false;
+    var url = window.RESTAURANT.SUPA_URL + '/rest/v1/pos_state?key=eq.' +
+              encodeURIComponent(loc + '_websiteconfig') + '&select=value';
+    var kopf = { 'apikey': window.RESTAURANT.SUPA_KEY,
+                 'Authorization': 'Bearer ' + (
+                   (typeof belksAuthToken === 'function' && belksAuthToken()) || window.RESTAURANT.SUPA_KEY) };
+    var r = await fetch(url, { headers: kopf });
+    if(!r.ok) return false;
+    var j = await r.json();
+    var c = (j && j[0] && j[0].value) ? JSON.parse(j[0].value) : null;
+    var v = (c && c.verfuegbarkeit && typeof c.verfuegbarkeit === 'object') ? c.verfuegbarkeit : null;
+    window.belksVerf = { cats: (v && v.cats) || {}, items: (v && v.items) || {},
+                         stand: (v && v.stand) || null, geladen: true };
+    try{ window.dispatchEvent(new Event('belks-verf')); }catch(e){}
+    return true;
+  }catch(e){ return false; }
+};
+/* Beim Start lesen und danach jede Minute nachsehen. Waehrend des
+   Services aendert sich das staendig; eine Minute ist frueh genug, damit
+   der Kellner nicht etwas einbont, das vor zehn Minuten ausging. */
+try{
+  setTimeout(function(){ try{ window.belksVerfLaden(); }catch(e){} }, 3000);
+  setInterval(function(){ try{ window.belksVerfLaden(); }catch(e){} }, 60000);
+}catch(e){}
+
 function belksZahlarten(o){
   var bar = 0, karte = 0, sonst = 0;
   if(!o) return { bar: 0, karte: 0, sonst: 0, gutschein: 0 };
@@ -8033,8 +8111,9 @@ function belksZahlarten(o){
     for(var i = 0; i < det.length; i++){
       var d = det[i] || {};
       var betrag = Number(d.amount) || 0;
-      if(d.method === 'Bar') bar += betrag;
-      else if(d.method === 'Karte') karte += betrag;
+      var dm = belksZahlartNormal(d.method);   /* v525 */
+      if(dm === 'Bar') bar += betrag;
+      else if(dm === 'Karte') karte += betrag;
       else sonst += betrag;
     }
     /* Rundungsrest gegen den tatsaechlich gezahlten Betrag ausgleichen. */
@@ -8045,8 +8124,11 @@ function belksZahlarten(o){
     }
     return { bar: Math.round(bar*100)/100, karte: Math.round(karte*100)/100, sonst: Math.round(sonst*100)/100, gutschein: gut };
   }
-  if(o.payMethod === 'Bar') return { bar: ziel, karte: 0, sonst: 0, gutschein: gut };
-  if(o.payMethod === 'Karte') return { bar: 0, karte: ziel, sonst: 0, gutschein: gut };
+  /* v525: ueber die Uebersetzung, damit auch Bestellungen zaehlen, die
+     schon mit "bar"/"ec" in der Datenbank liegen - ohne sie anzufassen. */
+  var pm = belksZahlartNormal(o.payMethod);
+  if(pm === 'Bar') return { bar: ziel, karte: 0, sonst: 0, gutschein: gut };
+  if(pm === 'Karte') return { bar: 0, karte: ziel, sonst: 0, gutschein: gut };
   return { bar: 0, karte: 0, sonst: ziel, gutschein: gut };
 }
 /* v328: wie viel wurde im Zeitraum mit Gutschein bezahlt. */
@@ -8292,6 +8374,23 @@ var EposWiFi = {
           }
           // Block-Elemente -> eigene Zeile
           if(/^(DIV|P|H1|H2|H3|TR)$/.test(c.tagName)){
+            /* ═══ v525: VERSCHACHTELTE BLOECKE WURDEN ZUSAMMENGEQUETSCHT ═══
+               Hier wurde der GESAMTE Text eines <div> als eine Zeile
+               genommen. Steckten darin weitere <div>, verschmolzen sie zu
+               einer einzigen langen Zeile. Der TSE-Block (Ueberschrift,
+               TA-Nr, Serien-Nr, Zeit, Signatur) wurde so zu 171 Zeichen in
+               einer Zeile - bei 42 Zeichen Druckbreite unlesbar. Auf dem
+               Bluetooth-Weg stimmte es, nur im WLAN-Druck nicht.
+               Jetzt wird in einen Block mit eigenen Unterbloecken
+               hineingegangen, damit jede Zeile ihre Zeile bleibt.
+               Spalten-Zeilen (class="row" mit zwei <span>) sind oben schon
+               behandelt und kommen hier gar nicht an. */
+            var hatBlockKinder = false;
+            for(var k=0; k<c.childNodes.length; k++){
+              var kk = c.childNodes[k];
+              if(kk.nodeType===1 && /^(DIV|P|H1|H2|H3|TR)$/.test(kk.tagName)){ hatBlockKinder = true; break; }
+            }
+            if(hatBlockKinder){ walk(c); continue; }
             var txt = (c.textContent||"").replace(/\s+/g,' ').trim();
             if(txt) lines.push({text:txt, align:isCenter?"center":"left", bold:isBold, big:big});
             else walk(c);
@@ -10593,9 +10692,16 @@ function printOnlineBons(order, prepMin, printerCfg) {
     // EIN kompletter Beleg: Artikel + Preise + Summe + Fertig-Zeit (Küche & Kunde zusammen)
     var sub = 0;
     var cLines = items.map(function(it){
-      var line = (it.finalPrice!=null?it.finalPrice:it.price)||0;
-      var optSum = 0; (it.options||[]).forEach(function(o){ optSum += (+o.price||0); });
-      var unit = line + optSum;
+      /* ═══ v525: DIE OPTIONEN WURDEN EIN ZWEITES MAL BERECHNET ═══
+         finalPrice enthaelt die Optionen bereits. Hier wurden sie noch
+         einmal aufgeschlagen. Bei einer Webshop-Bestellung stand damit
+         jedes indische Gericht mit 53,70 EUR auf dem Bon statt mit
+         17,90 - einmal aufgeschlagen beim Einlesen, einmal hier.
+         Die Summe unten stimmte trotzdem, weil sie aus einer anderen
+         Quelle kommt; auffaellig war nur die Zeile.
+         Die gewaehlten Optionen stehen weiterhin als Text unter der
+         Zeile (optLines), sie werden nur nicht noch einmal bezahlt. */
+      var unit = (it.finalPrice!=null?it.finalPrice:it.price)||0;
       var lineTotal = unit * (it.qty||1);
       sub += lineTotal;
       // nach jedem Artikel eine Leerzeile -> mehr Abstand, besser lesbar (wie Küche-Bon)
@@ -16375,6 +16481,18 @@ function OrderView({
     return "";
   };
   const handleClick = (item, catHint) => {
+    /* ═══ v525: WAS AUS IST, WIRD NICHT BONIERT ═══
+       Geschaltet wird im Website-Admin. Der Gast sieht es dort schon
+       nicht mehr - dann darf es am Tisch auch nicht mehr in die Kueche
+       gehen. Ueberstimmen ist moeglich (die letzte Portion ist manchmal
+       doch noch da), aber nur bewusst, nie aus Versehen. */
+    var _cat = findCat(item, catHint);
+    if (window.belksIstAus && window.belksIstAus(item, _cat)) {
+      var _weiter = window.confirm(
+        (item.nr ? item.nr + '. ' : '') + (item.name||'') + ' ist als AUSVERKAUFT gemeldet.\n\n' +
+        'Der Gast kann es online nicht mehr bestellen.\n\nTrotzdem bonieren?');
+      if (!_weiter) return;
+    }
     // Resolve option groups for this item
     const groups = (item.selectedGroups||[])
       .map(gid => (optionGroups||[]).find(g=>g.id===gid && !g.deleted))   /* v471 */
@@ -17152,7 +17270,10 @@ function OrderView({
       padding: "11px 12px",
       borderBottom: "1px solid #f5f5f5",
       cursor: "pointer",
-      background: idx % 2 === 0 ? "#fff" : "#fafafa"
+      /* v525: ausverkauft faellt sofort ins Auge - der Kellner soll es
+         sehen, bevor er tippt, nicht erst in der Rueckfrage. */
+      background: (window.belksIstAus && window.belksIstAus(item, item._sucheCat || activeCat))
+        ? "#FFF3E0" : (idx % 2 === 0 ? "#fff" : "#fafafa")
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -17162,9 +17283,16 @@ function OrderView({
     style: {
       color: C.pink,
       fontWeight: 600,
-      fontSize: 13
+      fontSize: 13,
+      textDecoration: (window.belksIstAus && window.belksIstAus(item, item._sucheCat || activeCat))
+        ? "line-through" : "none",
+      opacity: (window.belksIstAus && window.belksIstAus(item, item._sucheCat || activeCat)) ? 0.55 : 1
     }
-  }, item.nr, ". ", item.name), item._sucheCat && /*#__PURE__*/React.createElement("span", {
+  }, item.nr, ". ", item.name),
+  (window.belksIstAus && window.belksIstAus(item, item._sucheCat || activeCat)) && /*#__PURE__*/React.createElement("span", {
+    style: { marginLeft: 6, fontSize: 10, fontWeight: 800, color: "#E65100",
+             background: "#FFE0B2", borderRadius: 6, padding: "1px 6px", whiteSpace: "nowrap" }
+  }, "AUS"), item._sucheCat && /*#__PURE__*/React.createElement("span", {
     style: { marginLeft: 6, fontSize: 10, color: "#888", fontWeight: 600 }
   }, "· ", item._sucheCat), item.vegan && /*#__PURE__*/React.createElement("span", {
     style: {
@@ -27403,7 +27531,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v524"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v525"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -40646,15 +40774,47 @@ function mergeRemoteOrders(remoteOrders) {
   remoteOrders.forEach(function(ro) {
     var items = [];
     try { items = JSON.parse(ro.items || '[]'); } catch(e) {}
-    // FIX: Web-Shop/Online-Items haben nur "price" — POS rechnet/druckt mit "finalPrice".
-    // Daher finalPrice aus price (inkl. Optionen) befuellen, wenn nicht vorhanden.
+    /* Web-Shop/Online-Items haben nur "price" — POS rechnet/druckt mit
+       "finalPrice". Daher finalPrice aus price befuellen, wenn es fehlt.
+
+       ═══ v525: NICHT MEHR BLIND DIE OPTIONEN DAZURECHNEN ═══
+       Der Webshop schickt in "price" bereits den Preis MIT Optionen.
+       Wurden die Optionen hier noch einmal addiert, stand ein Gericht
+       fuer 17,90 mit 35,80 in der Bestellliste - die Endsumme kam aus
+       ro.total und stimmte, nur die Zeilen waren falsch.
+
+       Jetzt entscheidet die Rechnung, nicht die Vermutung: wir pruefen
+       gegen ro.total, welche der beiden Lesarten aufgeht. So bleibt die
+       Kasse auch dann richtig, wenn ein spaeterer Webshop die Optionen
+       einmal getrennt schickt. */
     try {
-      items = (items || []).map(function(it){
+      var _liste = items || [];
+      var _summe = function(mitOpt){
+        var s = 0;
+        _liste.forEach(function(it){
+          var basis = (it && it.price) || 0;
+          var o = 0;
+          if (mitOpt) (it && it.options || []).forEach(function(x){ o += (parseFloat(x && x.price) || 0); });
+          s += (basis + o) * ((it && it.qty) || 1);
+        });
+        return Math.round(s * 100);
+      };
+      var _soll = Math.round((parseFloat(ro.total) || 0) * 100);
+      var _ohne = _summe(false);
+      var _mit  = _summe(true);
+      /* Optionen nur dann dazurechnen, wenn OHNE sie die Summe nicht
+         aufgeht UND MIT ihnen schon. Sonst bleibt price der Preis. */
+      var _mitOptionen = (_ohne !== _soll && _mit === _soll);
+      if (_soll > 0 && _ohne !== _soll && _mit !== _soll) {
+        console.warn('[v525] Bestellung ' + ro.bon_nr + ': Zeilensumme ' + _ohne
+          + ' (mit Optionen ' + _mit + ') passt nicht zu Gesamt ' + _soll + ' Cent.');
+      }
+      items = _liste.map(function(it){
         if (it && (it.finalPrice == null || it.finalPrice === 0)) {
-          var base = (it.finalPrice != null && it.finalPrice !== 0) ? it.finalPrice : (it.price || 0);
+          var basis = it.price || 0;
           var optSum = 0;
-          (it.options || []).forEach(function(o){ optSum += (parseFloat(o && o.price) || 0); });
-          it.finalPrice = base + optSum;
+          if (_mitOptionen) (it.options || []).forEach(function(o){ optSum += (parseFloat(o && o.price) || 0); });
+          it.finalPrice = basis + optSum;
         }
         return it;
       });
@@ -40666,7 +40826,10 @@ function mergeRemoteOrders(remoteOrders) {
       bonNr: ro.bon_nr, tableId: _ausser ? null : ro.table_id, items: items, total: ro.total,
       isTakeaway: _ausser || undefined, orderType: _typ || undefined,
       label: _ausser ? ('Takeaway ' + _typ) : undefined,
-      payMethod: ro.payment, customerName: ro.customer_name, customerPhone: ro.customer_phone,
+      /* v525: "bar"/"ec" von der Website in die Schreibweise der Kasse
+         bringen. Sonst steht die Bestellung im Umsatz, aber in keiner
+         Zahlart - und auch Trinkgeld und Bon-Anzeige finden sie nicht. */
+      payMethod: belksZahlartNormal(ro.payment), customerName: ro.customer_name, customerPhone: ro.customer_phone,
       customerEmail: ro.customer_email || (function(){ try{ var m=(ro.note||'').match(/✉️\s*([^\s·]+@[^\s·]+)/); return m?m[1]:null; }catch(e){return null;} })(),
       customerStreet: ro.customer_street || null, note: ro.note || '',
       source: ro.source || 'POS', time: ro.created_at, synced: true,
