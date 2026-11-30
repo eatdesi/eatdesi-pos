@@ -368,6 +368,33 @@ footer .fl:hover{color:var(--akzent)}
 .switch input:checked+.slider:before{transform:translateX(22px)}
 .switch.big input:checked+.slider:before{transform:translateX(26px)}
 .switch input:disabled+.slider{opacity:.4}
+/* v525: Verfuegbarkeit ("heute aus") im Admin. Bewusst dieselben
+   Schalter wie bei den Service-Schaltern oben - wer den einen bedient
+   hat, versteht den anderen sofort. Gruen = zu haben. */
+.switch.small{width:42px;height:24px}
+.switch.small .slider:before{height:18px;width:18px}
+.switch.small input:checked+.slider:before{transform:translateX(18px)}
+.vstatus{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:13px 15px;border-radius:12px;margin-bottom:12px;font-size:14px;border:1px solid var(--line)}
+.vstatus.ok{background:rgba(63,174,106,.10);border-color:rgba(63,174,106,.35);color:var(--cream)}
+.vstatus.warn{background:rgba(232,120,30,.12);border-color:rgba(232,120,30,.4);color:var(--cream)}
+.vmeld{font-size:12.5px;min-height:0;transition:.2s}
+.vmeld.an{min-height:22px;padding:5px 2px;color:var(--paper-2)}
+.vmeld.gut{color:#2E7D32;font-weight:700}
+.vmeld.schlecht{color:var(--red);font-weight:700;line-height:1.5}
+.vkat{border:1px solid var(--line);border-radius:12px;margin-bottom:9px;overflow:hidden;
+  background:rgba(22,38,63,.02)}
+.vkat.vaus{background:rgba(232,120,30,.07);border-color:rgba(232,120,30,.3)}
+.vkopf{display:flex;align-items:center;gap:10px;padding:11px 13px}
+.vauf{flex:1;text-align:left;background:none;border:none;padding:0;cursor:pointer;
+  font-family:inherit;font-size:14.5px;font-weight:700;color:var(--cream)}
+.vzahl{font-size:11.5px;color:var(--paper-2);white-space:nowrap}
+.vliste{padding:0 13px 11px;border-top:1px solid var(--line)}
+.vzeile{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid rgba(22,38,63,.08)}
+.vzeile:last-child{border-bottom:none}
+.vzeile.vaus .vname,.vzeile.vaus .vpreis{text-decoration:line-through;opacity:.5}
+.vname{flex:1;font-size:13.5px;color:var(--cream);line-height:1.35}
+.vpreis{font-size:12.5px;color:var(--paper-2);white-space:nowrap}
 .poly-edit{border:1px solid var(--line);border-radius:14px;padding:14px;margin:14px 0;background:rgba(22,38,63,.02)}
 .poly-head{font-size:15px;font-weight:700;color:var(--akzent);margin-bottom:4px}
 .poly-hint{font-size:12px;color:var(--paper-2);margin-bottom:12px;line-height:1.5}
@@ -1272,8 +1299,90 @@ function indexMenu(){
     });
   });
 }
-// nur Artikel zeigen, die im Webshop sichtbar sind (channel both/web; fehlt = both)
-function webVisible(it){ return (it.channel||'both')!=='house'; }
+/* ═══ v525: VERFUEGBARKEIT — "HEUTE AUS" ═══
+   Zwei verschiedene Dinge, die man nicht vermischen darf:
+
+   channel   = eine DAUERHAFTE Entscheidung ("dieses Gericht gehoert nie
+               in den Webshop"). Wird in der Kasse an der Speisekarte
+               gepflegt und steht in _menu.
+   VERF      = "heute ausverkauft". Aendert sich taeglich, wird hier im
+               Website-Admin geschaltet und steht in der Website-
+               Konfiguration (_websiteconfig), NICHT in der Speisekarte.
+
+   Warum getrennt: die Website darf die Speisekarte gar nicht schreiben
+   (in Supabase gilt fuer anon "pos_state: nur INSERT websiteconfig").
+   Und selbst wenn sie es duerfte - wer "ausverkauft" in die Speisekarte
+   schreibt, veraendert eine dauerhafte Einstellung und vergisst sie
+   spaeter wieder einzuschalten.
+
+   Geschrieben wird nur an EINER Stelle (Website-Admin), gelesen von
+   Website und Kasse. Damit gibt es keinen Ueberschreib-Konflikt. */
+let VERF = { cats:{}, items:{}, stand:null };
+
+/* Schluessel eines Artikels fuer die Verfuegbarkeit.
+   Bewusst NICHT it.id (kommt doppelt oder gar nicht vor, siehe indexMenu)
+   und bewusst NICHT die Position (die verschiebt sich, sobald jemand in
+   der Kasse die Karte umsortiert - dann waere ploetzlich das falsche
+   Gericht ausverkauft). Die Artikelnummer ist stabil und steht auf jedem
+   Bon; ohne Nummer faellt es auf den Namen zurueck. */
+function verfKey(cat, it){
+  var s = (it && it.nr!=null && String(it.nr).trim()!=='')
+        ? String(it.nr).trim()
+        : String((it&&it.name)||'').trim().toLowerCase();
+  return String(cat||'') + '##' + s;
+}
+function verfCatAus(cat){ return !!(VERF && VERF.cats && VERF.cats[cat]); }
+function verfItemAus(cat, it){ return !!(VERF && VERF.items && VERF.items[verfKey(cat,it)]); }
+/* Ist dieser Artikel gerade zu haben? Kategorie zaehlt mit. */
+function verfOffen(it){
+  if(!it) return false;
+  var c = it._cat;
+  if(!c) return true;                 /* noch nicht indiziert - nichts verbergen */
+  if(verfCatAus(c)) return false;
+  return !verfItemAus(c, it);
+}
+/* v525: nur die Verfuegbarkeit frisch holen - nicht die ganze
+   Konfiguration anwenden. Ein Gast, der gerade im Formular steht, soll
+   nicht mitten im Tippen neue Oeffnungszeiten oder Lieferzonen
+   untergeschoben bekommen; hier geht es allein um "ist das noch da".
+   Scheitert die Abfrage, bleibt der bisherige Stand stehen. */
+async function verfAktualisieren(){
+  try{
+    const r=await fetch(SUPA_URL+'/rest/v1/pos_state?key=eq.'+CONFIG_KEY+'&select=value',
+      {headers:{'apikey':SUPA_KEY,'Authorization':'Bearer '+SUPA_KEY}});
+    if(!r.ok) return false;
+    const j=await r.json();
+    if(!(j&&j[0]&&j[0].value)) return false;
+    const c=JSON.parse(j[0].value);
+    if(c && c.verfuegbarkeit && typeof c.verfuegbarkeit==='object'){
+      VERF={ cats:c.verfuegbarkeit.cats||{}, items:c.verfuegbarkeit.items||{},
+             stand:c.verfuegbarkeit.stand||null };
+    } else {
+      VERF={ cats:{}, items:{}, stand:null };   /* Eintrag entfernt = alles frei */
+    }
+    return true;
+  }catch(e){ return false; }
+}
+
+function verfAnzahlAus(){
+  var n=0;
+  Object.keys(MENU||{}).forEach(function(c){
+    (MENU[c]||[]).forEach(function(it){ if(!verfOffen(it)) n++; });
+  });
+  return n;
+}
+
+/* nur Artikel zeigen, die im Webshop sichtbar sind (channel both/web;
+   fehlt = both) UND heute auch wirklich zu haben sind.
+   Diese eine Funktion ist die Engstelle: Kartenanzeige, Kategorieliste,
+   Beliebt-Leiste und der Text, aus dem die Assistentin vorliest, laufen
+   alle hier durch. Ein ausverkauftes Gericht kann so auch die KI dem
+   Gast nicht mehr anbieten. */
+function webVisible(it){
+  if(!it) return false;
+  if((it.channel||'both')==='house') return false;
+  return verfOffen(it);   /* v525 */
+}
 let activeCat=null; // aktuell gewählte Kategorie (nur eine sichtbar)
 function visibleCats(){
   const list=[]; const seen={};
@@ -1705,6 +1814,36 @@ async function placeOrder(){
   }
   if(isDine){guests=$('#f_guests').value.trim(); inv=bad('f_guests',!guests)||inv;}
   if(inv){toast('Bitte Pflichtfelder ausfüllen');return;}
+
+  /* ═══ v525: AUSVERKAUFTES DARF NICHT DURCHRUTSCHEN ═══
+     Der Gast kann ein Gericht laengst im Korb haben, bevor es als
+     ausverkauft gemeldet wird. Die Speisekarte auf seinem Bildschirm ist
+     dann von vorhin. Darum hier, im letzten Moment, noch einmal frisch
+     nachsehen - eine kleine Abfrage, und der einzige Zeitpunkt, der
+     wirklich zaehlt.
+     Geht die Abfrage schief (Funkloch), wird die Bestellung TROTZDEM
+     angenommen: eine Bestellung, bei der man kurz anruft, ist besser als
+     eine verlorene. Nur ein BESTAETIGTES "ist aus" haelt sie auf. */
+  try{ await verfAktualisieren(); }catch(e){}
+  const _aus = cart.filter(function(c){
+    if(!c || !c.cat) return false;
+    return verfCatAus(c.cat) || verfItemAus(c.cat, {nr:c.nr, name:c.name});
+  });
+  if(_aus.length){
+    try{ indexMenu(); renderMenu(); renderBeliebt(); }catch(e){}
+    const namen=_aus.map(function(c){ return '• '+(c.nr?c.nr+'. ':'')+c.name; }).join('\n');
+    const weg=confirm('Leider gerade ausverkauft:\n\n'+namen+
+      '\n\nSoll ich das aus deinem Warenkorb nehmen? Der Rest deiner Bestellung bleibt.');
+    if(weg){
+      const raus={}; _aus.forEach(function(c){ raus[c.uid]=1; });
+      cart=cart.filter(function(c){ return !raus[c.uid]; });
+      updateCart();
+      toast(cart.length?'Entfernt – bitte nochmal auf Bestellen tippen.':'Dein Warenkorb ist jetzt leer.');
+    } else {
+      toast('Bitte die ausverkauften Gerichte aus dem Warenkorb nehmen.');
+    }
+    return;
+  }
 
   // Wunschzeit
   let wishTime='asap', wishLabel='Schnellstmöglich';
@@ -2922,6 +3061,14 @@ async function loadConfig(){
       if(typeof c.aiEnabled==='boolean')AI_ENABLED=c.aiEnabled;
       if(c.company)COMPANY=Object.assign(COMPANY,c.company);
       if(c.gallery&&Array.isArray(c.gallery))GALLERY=c.gallery;
+      /* v525: Verfuegbarkeit ("heute aus"). Fehlt der Eintrag, ist alles
+         zu haben - eine alte Konfiguration ohne dieses Feld darf nichts
+         verbergen. */
+      if(c.verfuegbarkeit && typeof c.verfuegbarkeit==='object'){
+        VERF = { cats: c.verfuegbarkeit.cats || {},
+                 items: c.verfuegbarkeit.items || {},
+                 stand: c.verfuegbarkeit.stand || null };
+      }
     }}
   }catch(e){console.warn('config load',e);}
   renderOffers(); renderEvents(); checkOpen(); applyCompany(); renderGallery(); if(typeof updateShopModePills==="function")updateShopModePills();
@@ -3125,7 +3272,11 @@ async function loadMenuFromCloud(){
   }catch(e){console.warn('menu cloud load',e);}
 }
 async function saveConfig(){
-  const cfg={zones:ZONES,offers:OFFERS,events:EVENTS,hours:HOURS_CFG,aiEnabled:AI_ENABLED,company:COMPANY,gallery:GALLERY,deliveryCfg:DELIVERY_CFG,restLoc:REST_LOC,services:SERVICES};
+  /* v525: verfuegbarkeit MUSS hier mit hinein. Die Konfiguration wird
+     immer komplett geschrieben - fehlt das Feld an einer der beiden
+     Stellen, loescht ein Speichern dort die Verfuegbarkeit wieder, und
+     mitten im Betrieb waeren alle ausverkauften Gerichte zurueck. */
+  const cfg={zones:ZONES,offers:OFFERS,events:EVENTS,hours:HOURS_CFG,aiEnabled:AI_ENABLED,company:COMPANY,gallery:GALLERY,deliveryCfg:DELIVERY_CFG,restLoc:REST_LOC,services:SERVICES,verfuegbarkeit:VERF};
   try{
     const r=await belksConfigSchreiben(cfg);
     if(r.ok||r.status===201||r.status===409){
@@ -3789,10 +3940,134 @@ function saveCompany(){
 }
 
 /* ---- SPEISEKARTE (Info: kommt aus POS) ---- */
+/* ═══ v525: VERFUEGBARKEIT IM ADMIN SCHALTEN ═══
+   Die Speisekarte selbst (Gerichte, Preise, Beschreibungen) bleibt in der
+   Kasse - eine Quelle, kein Durcheinander. Hier wird nur geschaltet, was
+   HEUTE zu haben ist. Das ist die Entscheidung, die waehrend des Betriebs
+   faellt, oft vom Telefon aus, und dafuer will niemand die Kasse suchen.
+
+   Jeder Tipp speichert sofort. Ein Sammel-Speichern waere hier falsch:
+   wer mitten im Service "Butter Chicken ist aus" tippt und dann vergisst
+   zu speichern, verkauft es weiter. */
+function verfEscape(s){
+  return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+let _verfOffeneKat = null;   /* welche Kategorie ist gerade aufgeklappt */
+
+function verfRender(){
+  const kats=Object.keys(MENU||{});
+  window._verfKats=kats;
+  const ausGesamt=verfAnzahlAus();
+  const katsAus=kats.filter(verfCatAus).length;
+
+  let zeilen='';
+  kats.forEach(function(cat,ki){
+    const alle=(MENU[cat]||[]);
+    if(!alle.length) return;
+    /* Nur Artikel, die ueberhaupt in den Webshop gehoeren. Ein Gericht
+       mit "Nur im Haus" hier zu zeigen waere irrefuehrend - es steht
+       ohnehin nie auf der Website. */
+    const webArtikel=alle.filter(function(it){ return (it.channel||'both')!=='house'; });
+    if(!webArtikel.length) return;
+    const catAus=verfCatAus(cat);
+    const ausHier=webArtikel.filter(function(it){ return catAus||verfItemAus(cat,it); }).length;
+    const offen=(_verfOffeneKat===cat);
+
+    zeilen+=`<div class="vkat${catAus?' vaus':''}">
+      <div class="vkopf">
+        <button class="vauf" onclick="verfKlappe(${ki})">${offen?'▾':'▸'} ${verfEscape(cat)}</button>
+        <span class="vzahl">${ausHier?(ausHier+' von '+webArtikel.length+' aus'):(webArtikel.length+' Artikel')}</span>
+        <label class="switch"><input type="checkbox" ${catAus?'':'checked'}
+          onchange="verfKatSchalten(${ki},this.checked)"><span class="slider"></span></label>
+      </div>`;
+    if(offen){
+      zeilen+='<div class="vliste">';
+      webArtikel.forEach(function(it){
+        const iAus=catAus||verfItemAus(cat,it);
+        const nr=(it.nr!=null&&String(it.nr).trim()!=='')?(String(it.nr)+'. '):'';
+        zeilen+=`<div class="vzeile${iAus?' vaus':''}">
+          <span class="vname">${verfEscape(nr+(it.name||''))}</span>
+          <span class="vpreis">${(Number(it.price)||0).toFixed(2)} €</span>
+          <label class="switch small"><input type="checkbox" ${iAus?'':'checked'} ${catAus?'disabled':''}
+            onchange="verfItemSchalten(${ki},'${verfEscape(verfKey(cat,it)).replace(/'/g,"&#39;")}',this.checked)"><span class="slider"></span></label>
+        </div>`;
+      });
+      if(catAus) zeilen+='<p class="hint" style="margin:6px 0 0">Die ganze Kategorie ist ausgeblendet – einzelne Artikel lassen sich erst wieder schalten, wenn die Kategorie an ist.</p>';
+      zeilen+='</div>';
+    }
+    zeilen+='</div>';
+  });
+
+  const stand=VERF.stand?('zuletzt geändert '+new Date(VERF.stand).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})):'';
+  return `<div class="acard"><h3>🚦 Heute verfügbar</h3>
+    <p class="hint">Was gerade aus ist, hier ausschalten – der Gast sieht es sofort nicht mehr, und in der Kasse lässt es sich nicht mehr bonieren. Die Preise und Gerichte selbst bleiben unberührt.</p>
+    <div class="vstatus ${ausGesamt?'warn':'ok'}">
+      <div>
+        <b>${ausGesamt?('⚠️ '+ausGesamt+' Artikel ausgeblendet'+(katsAus?(', davon '+katsAus+' ganze Kategorie'+(katsAus>1?'n':'')):'')):'✅ Alles verfügbar'}</b>
+        <div style="font-size:12px;opacity:.75;margin-top:2px">${stand}</div>
+      </div>
+      ${ausGesamt?'<button class="btn-save" onclick="verfAllesFrei()">↩︎ Alles wieder verfügbar</button>':''}
+    </div>
+    <div id="verfMeldung" class="vmeld"></div>
+    ${zeilen||'<p class="hint">Noch keine Speisekarte geladen.</p>'}
+  </div>`;
+}
+
+function verfKlappe(ki){
+  const cat=(window._verfKats||[])[ki];
+  _verfOffeneKat=(_verfOffeneKat===cat)?null:cat;
+  drawMenuInfo();
+}
+async function verfKatSchalten(ki,an){
+  const cat=(window._verfKats||[])[ki];
+  if(!cat) return;
+  if(an) delete VERF.cats[cat]; else VERF.cats[cat]=1;
+  await verfSpeichern(an?('Kategorie „'+cat+'" wieder verfügbar'):('Kategorie „'+cat+'" ausgeblendet'));
+}
+async function verfItemSchalten(ki,key,an){
+  if(!key) return;
+  if(an) delete VERF.items[key]; else VERF.items[key]=1;
+  await verfSpeichern(an?'Wieder verfügbar':'Ausgeblendet');
+}
+async function verfAllesFrei(){
+  VERF.cats={}; VERF.items={};
+  await verfSpeichern('Alles wieder verfügbar');
+}
+/* Speichern, und erst wenn es wirklich geschrieben ist, die Anzeige
+   erneuern. Scheitert es, wird die Aenderung zurueckgedreht - sonst
+   zeigt der Admin "ausgeblendet", waehrend der Gast weiter bestellt. */
+async function verfSpeichern(text){
+  const vorher=JSON.stringify({c:VERF.cats,i:VERF.items});
+  VERF.stand=new Date().toISOString();
+  const m=document.getElementById('verfMeldung');
+  if(m){ m.className='vmeld an'; m.textContent='Wird gespeichert …'; }
+  let r;
+  try{ r=await belksConfigSchreiben({zones:ZONES,offers:OFFERS,events:EVENTS,hours:HOURS_CFG,
+        aiEnabled:AI_ENABLED,company:COMPANY,gallery:GALLERY,deliveryCfg:DELIVERY_CFG,
+        restLoc:REST_LOC,services:SERVICES,verfuegbarkeit:VERF}); }
+  catch(e){ r={ok:false,grund:(e&&e.message)||'Fehler'}; }
+
+  if(r&&(r.ok||r.status===201||r.status===409)){
+    try{ indexMenu(); renderMenu(); renderBeliebt(); }catch(e){}
+    drawMenuInfo();
+    const m2=document.getElementById('verfMeldung');
+    if(m2){ m2.className='vmeld an gut'; m2.textContent='✓ '+text;
+      setTimeout(function(){ const x=document.getElementById('verfMeldung'); if(x){x.className='vmeld';x.textContent='';} },2200); }
+  } else {
+    try{ const z=JSON.parse(vorher); VERF.cats=z.c; VERF.items=z.i; }catch(e){}
+    drawMenuInfo();
+    const m2=document.getElementById('verfMeldung');
+    if(m2){ m2.className='vmeld an schlecht';
+      m2.textContent='⚠️ NICHT gespeichert – die Änderung wurde zurückgenommen. Internet prüfen und nochmal versuchen.'; }
+    try{ belksSpeicherFehler(r,false); }catch(e){}
+  }
+}
+
 function drawMenuInfo(){
   const cats=Object.keys(MENU).length, items=Object.values(MENU).reduce((s,a)=>s+a.length,0);
   const ogCount=(OPTION_GROUPS||[]).filter(g=>g&&!g.deleted).length;
-  $('#adminBody').innerHTML=`<div class="acard"><h3>🍽️ Speisekarte</h3>
+  $('#adminBody').innerHTML=verfRender()+`<div class="acard"><h3>🍽️ Speisekarte</h3>
     <p class="hint">Die Speisekarte wird im <b>Kassensystem (POS)</b> gepflegt – das ist die einzige Quelle. Diese Website liest sie automatisch live aus der Cloud, damit es nie zwei verschiedene Karten gibt.</p>
     <div class="kgrid"><div class="kpi"><div class="lab">Kategorien</div><div class="val">${cats}</div></div>
     <div class="kpi"><div class="lab">Artikel</div><div class="val">${items}</div></div>
@@ -3830,7 +4105,11 @@ async function saveAiEnabled(){
   // bestehende Config laden, aiEnabled ergaenzen, zurueckschreiben -> nichts geht verloren.
   // aiKey wird hier BEWUSST NIE MEHR mitgeschickt - ein alter, noch gespeicherter
   // Schluessel verschwindet dadurch beim naechsten Speichern von selbst.
-  const cfg={zones:ZONES,offers:OFFERS,events:EVENTS,hours:HOURS_CFG,aiEnabled:AI_ENABLED,company:COMPANY,gallery:GALLERY,deliveryCfg:DELIVERY_CFG,restLoc:REST_LOC,services:SERVICES};
+  /* v525: verfuegbarkeit MUSS hier mit hinein. Die Konfiguration wird
+     immer komplett geschrieben - fehlt das Feld an einer der beiden
+     Stellen, loescht ein Speichern dort die Verfuegbarkeit wieder, und
+     mitten im Betrieb waeren alle ausverkauften Gerichte zurueck. */
+  const cfg={zones:ZONES,offers:OFFERS,events:EVENTS,hours:HOURS_CFG,aiEnabled:AI_ENABLED,company:COMPANY,gallery:GALLERY,deliveryCfg:DELIVERY_CFG,restLoc:REST_LOC,services:SERVICES,verfuegbarkeit:VERF};
   try{
     const r=await belksConfigSchreiben(cfg);
     if(r.ok||r.status===201||r.status===409){
