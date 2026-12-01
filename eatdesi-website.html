@@ -368,6 +368,37 @@ footer .fl:hover{color:var(--akzent)}
 .switch input:checked+.slider:before{transform:translateX(22px)}
 .switch.big input:checked+.slider:before{transform:translateX(26px)}
 .switch input:disabled+.slider{opacity:.4}
+/* ═══ v526: TAGESABLAUF — DER TAG ALS DURCHGEHENDE LINIE ═══
+   Auf dem Handy laeuft der Tag von oben nach unten, auf dem Rechner von
+   links nach rechts. In beiden Faellen traegt EINE Linie die Punkte -
+   das ist der Gedanke: ein Haus, das den ganzen Tag offen ist.
+   Keine Kaesten mit Schatten: vier gleiche Kacheln wuerden aus einer
+   Abfolge eine Aufzaehlung machen. */
+.tagesablauf .ta-lede{max-width:52ch;font-size:16px;line-height:1.6;color:var(--paper-2);margin:0 0 30px}
+.ta-leiste{list-style:none;margin:0;padding:0;position:relative;display:grid;gap:26px}
+.ta-leiste:before{content:"";position:absolute;left:17px;top:10px;bottom:10px;width:2px;
+  background:linear-gradient(180deg,var(--akzent),rgba(196,78,13,.18));border-radius:2px}
+.ta-pkt{position:relative;padding-left:52px}
+.ta-ic{position:absolute;left:0;top:-2px;width:36px;height:36px;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;font-size:17px;
+  background:var(--flaeche);border:2px solid var(--akzent)}
+.ta-zeit{display:block;font-size:12.5px;font-weight:800;letter-spacing:.04em;
+  color:var(--akzent);margin-bottom:1px}
+.ta-pkt h3{margin:0 0 5px;font-size:19px;line-height:1.25;color:var(--cream)}
+.ta-pkt p{margin:0;font-size:14.5px;line-height:1.6;color:var(--paper-2);max-width:42ch}
+.ta-fuss{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-top:32px}
+.ta-ort{font-size:14px;font-weight:700;color:var(--cream)}
+@media(min-width:820px){
+  .ta-leiste{grid-template-columns:repeat(4,1fr);gap:0 26px}
+  /* Die Linie endet am letzten Haltepunkt, nicht am Seitenrand -
+     sonst laeuft der Tag optisch ins Leere weiter. */
+  .ta-leiste:before{left:0;right:25%;top:17px;bottom:auto;width:auto;height:2px;
+    margin-right:-18px;
+    background:linear-gradient(90deg,var(--akzent),rgba(196,78,13,.25))}
+  .ta-pkt{padding:52px 0 0}
+  .ta-ic{top:0;left:0}
+}
+
 /* v525: Verfuegbarkeit ("heute aus") im Admin. Bewusst dieselben
    Schalter wie bei den Service-Schaltern oben - wer den einen bedient
    hat, versteht den anderen sofort. Gruen = zu haben. */
@@ -378,6 +409,15 @@ footer .fl:hover{color:var(--akzent)}
   padding:13px 15px;border-radius:12px;margin-bottom:12px;font-size:14px;border:1px solid var(--line)}
 .vstatus.ok{background:rgba(63,174,106,.10);border-color:rgba(63,174,106,.35);color:var(--cream)}
 .vstatus.warn{background:rgba(232,120,30,.12);border-color:rgba(232,120,30,.4);color:var(--cream)}
+/* v526: Tagesablauf-Editor */
+.ta-edit{display:grid;gap:10px;margin-top:12px}
+.ta-ekarte{border:1px solid var(--line);border-radius:12px;padding:11px 12px;background:rgba(22,38,63,.02)}
+.ta-ekopf{display:flex;gap:9px;align-items:flex-end}
+.ta-eic{flex:0 0 66px}
+.ta-eic input{text-align:center;font-size:17px}
+.btn-del{flex:0 0 40px;height:40px;border:1px solid var(--line);background:none;
+  border-radius:9px;cursor:pointer;color:var(--red);font-size:14px;font-family:inherit;
+  margin-bottom:12px}
 .vmeld{font-size:12.5px;min-height:0;transition:.2s}
 .vmeld.an{min-height:22px;padding:5px 2px;color:var(--paper-2)}
 .vmeld.gut{color:#2E7D32;font-weight:700}
@@ -669,10 +709,15 @@ footer .fl:hover{color:var(--akzent)}
           <button data-mode="lieferung">🛵 Lieferung</button>
           <button data-mode="dinein">🍽️ Vor Ort</button>
         </div>
-        <span style="font-size:13px;color:var(--paper-2);display:block;margin-top:8px" id="modeHint">Kostenlos abholen in der Brunnenallee 30</span>
+        <span style="font-size:13px;color:var(--paper-2);display:block;margin-top:8px" id="modeHint">Kostenlos abholen</span>
       </div>
+      <!-- v526: "Speisekarte ansehen & bestellen" stand hier ein zweites
+           Mal - derselbe Knopf steht schon oben in den Quick-Links, nur
+           zwei Fingerbreit darueber. Zwei gleiche Knoepfe kurz
+           untereinander lassen den Gast ueberlegen, ob sie dasselbe tun.
+           Der Weg in die Karte bleibt ueber die Quick-Links oben und den
+           Umschalter unter dem Hero. -->
       <div class="hero-cta">
-        <button class="btn-pri" onclick="openShopFromHero()">📋 Speisekarte ansehen & bestellen</button>
         <a class="btn-ghost" href="#catering">Catering anfragen</a>
       </div>
       <div class="hero-badges">
@@ -721,6 +766,20 @@ footer .fl:hover{color:var(--akzent)}
       <div class="gtile"><img src="indien-mix-grill.jpg" alt="Mix Grill" loading="lazy"></div>
       <div class="gtile"><img src="wonder-schirms.jpg" alt="Wonder Schirms" loading="lazy"></div>
     </div>
+  </div>
+</section>
+
+<!-- ============ TAGESABLAUF (v526) ============
+     Wird aus der Konfiguration gefuellt, siehe renderTagesablauf().
+     Leer bleibt der Abschnitt unsichtbar - kein leerer Rahmen auf der
+     Gaeste-Seite. -->
+<section class="sec tagesablauf" id="tagesablauf" style="display:none">
+  <div class="wrap">
+    <span class="eyebrow">Hier bei uns</span>
+    <h2 class="head" id="taTitel"></h2>
+    <p class="ta-lede" id="taLede"></p>
+    <ol class="ta-leiste" id="taLeiste"></ol>
+    <div class="ta-fuss" id="taFuss"></div>
   </div>
 </section>
 
@@ -908,6 +967,7 @@ footer .fl:hover{color:var(--akzent)}
     <button data-at="events" onclick="adminTab('events')">📅 Veranstaltungen</button>
     <button data-at="gallery" onclick="adminTab('gallery')">🖼️ Galerie</button>
     <button data-at="ai" onclick="adminTab('ai')">🪔 AI-Assistentin</button>
+    <button data-at="tagesablauf" onclick="adminTab('tagesablauf')">☀️ Tagesablauf</button>
     <button data-at="company" onclick="adminTab('company')">🏢 Firmen-Daten</button>
     <button data-at="menuinfo" onclick="adminTab('menuinfo')">🍽️ Speisekarte</button>
   </div>
@@ -1319,6 +1379,54 @@ function indexMenu(){
    Website und Kasse. Damit gibt es keinen Ueberschreib-Konflikt. */
 let VERF = { cats:{}, items:{}, stand:null };
 
+/* ═══ v526: TAGESABLAUF — WARUM HEUTE VORBEIKOMMEN ═══
+   Fritzlar ist ein Haus am Marktplatz und den ganzen Tag offen:
+   Fruehstueck, Mittagstisch, Kaffee & Kuchen, Abendessen. Das ist ein
+   anderer Grund zu kommen als bei den anderen Haeusern - und genau der
+   Grund, der auf der Seite bisher nirgends stand.
+   Steht bewusst NICHT fest im Code: die drei Haeuser sind verschieden,
+   und wer "Fruehstueck" in Bad Wildungen anzeigt, wo es keines gibt,
+   luegt den Gast an. Darum pro Standort im Web-Admin pflegbar. */
+let TAGESABLAUF = null;   /* null = noch nichts gespeichert -> Voreinstellung greift */
+
+function tagesablaufVoreinstellung(){
+  /* Nur fuer Fritzlar von Haus aus an. Die anderen Standorte koennen es
+     im Admin einschalten, sobald es dort auch stimmt. */
+  var fz = (typeof LOCATION_ID !== 'undefined' && LOCATION_ID === 'eatdesi-fz');
+  return {
+    an: fz,
+    titel: 'Treffpunkt am Marktplatz',
+    lede: 'Vom ersten Kaffee bis zum Abendessen – bei uns muss man nichts planen. Komm vorbei, such dir einen Platz, der Rest ergibt sich.',
+    /* Zeiten bleiben leer, bis sie jemand eintraegt. Eine erfundene
+       Uhrzeit auf der Gaeste-Seite waere schlimmer als gar keine. */
+    punkte: [
+      { ic:'☕', zeit:'', titel:'Frühstück',        text:'Der erste Kaffee, frisches Brot, Eier nach Wunsch. Wer früh am Marktplatz zu tun hat, fängt hier an.' },
+      { ic:'🍛', zeit:'', titel:'Mittagstisch',     text:'Warm, zügig und bezahlbar. Currys, Bowls und Burger – in der Mittagspause auch zum Mitnehmen.' },
+      { ic:'🍰', zeit:'', titel:'Kaffee & Kuchen',  text:'Hausgemachter Kuchen und Chai. Die Stunde, in der man sich trifft, ohne einen Anlass zu brauchen.' },
+      { ic:'🌙', zeit:'', titel:'Abendessen',       text:'Wenn es in der Altstadt ruhig wird: Tandoori, Grill und Pizza – in Ruhe und mit Zeit.' },
+    ],
+  };
+}
+function tagesablauf(){
+  var t = TAGESABLAUF || tagesablaufVoreinstellung();
+  if(!Array.isArray(t.punkte)) t.punkte = [];
+  return t;
+}
+
+/* ═══ v526: DIE KONFIGURATION WIRD AN EINER STELLE GEBAUT ═══
+   Sie wurde an drei Stellen einzeln zusammengesetzt. Wer ein neues Feld
+   nur an zweien eintraegt, dessen Feld wird vom dritten Speichern wieder
+   geloescht - lautlos, erst Tage spaeter sichtbar. Ab jetzt gibt es
+   genau einen Bauplan; ein neues Feld kommt hier hinein und gilt
+   ueberall. */
+function aktuelleKonfig(){
+  return { zones:ZONES, offers:OFFERS, events:EVENTS, hours:HOURS_CFG,
+           aiEnabled:AI_ENABLED, company:COMPANY, gallery:GALLERY,
+           deliveryCfg:DELIVERY_CFG, restLoc:REST_LOC, services:SERVICES,
+           verfuegbarkeit:VERF,
+           tagesablauf: TAGESABLAUF || tagesablaufVoreinstellung() };
+}
+
 /* Schluessel eines Artikels fuer die Verfuegbarkeit.
    Bewusst NICHT it.id (kommt doppelt oder gar nicht vor, siehe indexMenu)
    und bewusst NICHT die Position (die verschiebt sich, sobald jemand in
@@ -1403,6 +1511,43 @@ function visibleCats(){
 // Echte "Beliebt"-Artikel aus der Speisekarte (dasselbe Feld, das auch die
 // gelbe Beliebt-Markierung im Menue setzt) - keine erfundene Bestenliste,
 // nur was im Kassensystem als Beliebt markiert ist.
+/* ═══ v526: DER TAG ALS LEISTE ═══
+   Bewusst keine vier gleichen Kacheln nebeneinander: der Inhalt IST
+   eine Abfolge - morgens, mittags, nachmittags, abends. Darum eine
+   durchgehende Linie mit Haltepunkten, wie ein Tag eben verlaeuft.
+   Die Uhrzeit ist das Ordnungsmerkmal und traegt echte Information;
+   wo keine eingetragen ist, faellt sie weg statt leer dazustehen. */
+function renderTagesablauf(){
+  var sec=document.getElementById('tagesablauf');
+  if(!sec) return;
+  var t=tagesablauf();
+  var punkte=(t.punkte||[]).filter(function(p){ return p && (p.titel||p.text); });
+  if(!t.an || !punkte.length){ sec.style.display='none'; return; }
+
+  var h=document.getElementById('taTitel'), l=document.getElementById('taLede');
+  if(h) h.textContent = t.titel || 'Hier bei uns';
+  if(l){ l.textContent = t.lede || ''; l.style.display = t.lede ? '' : 'none'; }
+
+  document.getElementById('taLeiste').innerHTML = punkte.map(function(p){
+    var zeit = String(p.zeit||'').trim();
+    return '<li class="ta-pkt">'
+      + '<span class="ta-ic">' + (p.ic || '•') + '</span>'
+      + (zeit ? '<span class="ta-zeit">' + verfEscape(zeit) + '</span>' : '')
+      + '<h3>' + verfEscape(p.titel||'') + '</h3>'
+      + (p.text ? '<p>' + verfEscape(p.text) + '</p>' : '')
+      + '</li>';
+  }).join('');
+
+  /* Ein Weg hinein, dort wo der Gast gerade ueberzeugt wurde. */
+  var f=document.getElementById('taFuss');
+  if(f){
+    var str=(typeof COMPANY!=='undefined'&&COMPANY&&COMPANY.street)?COMPANY.street:'';
+    f.innerHTML='<span class="ta-ort">'+(str?('📍 '+verfEscape(str)):'')+'</span>'
+      +'<button type="button" class="btn-pri" onclick="openShopFromHero()">📋 Zur Speisekarte</button>';
+  }
+  sec.style.display='';
+}
+
 function renderBeliebt(){
   var wrap=document.getElementById('beliebtStrip'), row=document.getElementById('beliebtRow');
   if(!wrap||!row) return;
@@ -2149,7 +2294,11 @@ async function pushRequest(p){
 function openCart(){renderCartList();$('#drawer').classList.add('show');$('#drawerScrim').classList.add('show');$('#drawerScrim').style.display='block';document.body.style.overflow='hidden';}
 function closeCart(){$('#drawer').classList.remove('show');$('#drawerScrim').classList.remove('show');$('#drawerScrim').style.display='none';document.body.style.overflow='';$('#drawerTitle').textContent='Dein Warenkorb';}
 function setMode(m){mode=m;document.querySelectorAll('#modePills button').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
-  $('#modeHint').textContent= m==='lieferung'?('Lieferung ab '+eur(ZONES[0].min)+' · Zonen wählbar an der Kasse'):(m==='dinein'?'Tisch reservieren & vorbestellen – wir bestätigen deine Zeit':'Kostenlos abholen in der Brunnenallee 30');
+  $('#modeHint').textContent= m==='lieferung'?('Lieferung ab '+eur(ZONES[0].min)+' · Zonen wählbar an der Kasse'):(m==='dinein'?'Tisch reservieren & vorbestellen – wir bestätigen deine Zeit'/* v526: Die Strasse stand hier fest im Text. In Fritzlar las der Gast
+     "Kostenlos abholen in der Brunnenallee 30" - die Adresse von Bad
+     Wildungen - waehrend zwei Zeilen tiefer richtig "Marktplatz 1"
+     stand. Jetzt kommt sie aus den Firmendaten des Standorts. */
+  :('Kostenlos abholen'+((typeof COMPANY!=='undefined'&&COMPANY&&COMPANY.street)?(' in der '+COMPANY.street):'')));
   renderCartList();}
 document.querySelectorAll('#modePills button').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
 
@@ -2883,7 +3032,11 @@ function setModeCheckout(m){
   mode=m;
   // Hint (für Hero, falls sichtbar)
   var mh=document.getElementById('modeHint');
-  if(mh) mh.textContent = m==='lieferung'?('Lieferung ab '+eur(ZONES[0].min)+' · Zonen wählbar an der Kasse'):(m==='dinein'?'Tisch reservieren & vorbestellen – wir bestätigen deine Zeit':'Kostenlos abholen in der Brunnenallee 30');
+  if(mh) mh.textContent = m==='lieferung'?('Lieferung ab '+eur(ZONES[0].min)+' · Zonen wählbar an der Kasse'):(m==='dinein'?'Tisch reservieren & vorbestellen – wir bestätigen deine Zeit'/* v526: Die Strasse stand hier fest im Text. In Fritzlar las der Gast
+     "Kostenlos abholen in der Brunnenallee 30" - die Adresse von Bad
+     Wildungen - waehrend zwei Zeilen tiefer richtig "Marktplatz 1"
+     stand. Jetzt kommt sie aus den Firmendaten des Standorts. */
+  :('Kostenlos abholen'+((typeof COMPANY!=='undefined'&&COMPANY&&COMPANY.street)?(' in der '+COMPANY.street):'')));
   document.querySelectorAll('#modePills button').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
   // Checkout neu zeichnen
   goCheckout();
@@ -3064,6 +3217,10 @@ async function loadConfig(){
       /* v525: Verfuegbarkeit ("heute aus"). Fehlt der Eintrag, ist alles
          zu haben - eine alte Konfiguration ohne dieses Feld darf nichts
          verbergen. */
+      /* v526: Tagesablauf. Fehlt er, greift die Voreinstellung - so
+         sieht Fritzlar den Abschnitt sofort, ohne dass jemand erst
+         etwas speichern muss. */
+      if(c.tagesablauf && typeof c.tagesablauf==='object') TAGESABLAUF=c.tagesablauf;
       if(c.verfuegbarkeit && typeof c.verfuegbarkeit==='object'){
         VERF = { cats: c.verfuegbarkeit.cats || {},
                  items: c.verfuegbarkeit.items || {},
@@ -3071,7 +3228,7 @@ async function loadConfig(){
       }
     }}
   }catch(e){console.warn('config load',e);}
-  renderOffers(); renderEvents(); checkOpen(); applyCompany(); renderGallery(); if(typeof updateShopModePills==="function")updateShopModePills();
+  renderOffers(); renderEvents(); checkOpen(); applyCompany(); renderGallery(); renderTagesablauf(); if(typeof updateShopModePills==="function")updateShopModePills();
   try{ if(window.emailjs && emailjs.init){ emailjs.init({publicKey: NOTIFY.emailPublicKey}); } }catch(e){}
 }
 
@@ -3276,13 +3433,13 @@ async function saveConfig(){
      immer komplett geschrieben - fehlt das Feld an einer der beiden
      Stellen, loescht ein Speichern dort die Verfuegbarkeit wieder, und
      mitten im Betrieb waeren alle ausverkauften Gerichte zurueck. */
-  const cfg={zones:ZONES,offers:OFFERS,events:EVENTS,hours:HOURS_CFG,aiEnabled:AI_ENABLED,company:COMPANY,gallery:GALLERY,deliveryCfg:DELIVERY_CFG,restLoc:REST_LOC,services:SERVICES,verfuegbarkeit:VERF};
+  const cfg=aktuelleKonfig();
   try{
     const r=await belksConfigSchreiben(cfg);
     if(r.ok||r.status===201||r.status===409){
       toast('✓ Gespeichert');
       try{ var _sb=document.getElementById('adminSaveTop'); if(_sb){ _sb.textContent='✓ Gespeichert'; setTimeout(function(){ _sb.textContent='💾 Speichern'; },1600); } }catch(e){}
-      renderOffers();renderEvents();checkOpen();applyCompany();renderGallery();
+      renderOffers();renderEvents();checkOpen();applyCompany();renderGallery();renderTagesablauf();
     }
     else belksSpeicherFehler(r);
   }catch(e){toast('⚠️ Speichern fehlgeschlagen');}
@@ -3473,7 +3630,7 @@ async function checkPin(){
 
 function adminTab(t){adminTabCur=t;document.querySelectorAll('#adminTabs button').forEach(b=>b.classList.toggle('on',b.dataset.at===t));
   if(t==='status')drawStatus();else if(t==='zones')drawZones();
-  else if(t==='hours')drawHours();else if(t==='offers')drawOffers();else if(t==='events')drawEvents();else if(t==='ai')drawAI();else if(t==='company')drawCompany();else if(t==='menuinfo')drawMenuInfo();else if(t==='gallery')drawGallery();}
+  else if(t==='hours')drawHours();else if(t==='offers')drawOffers();else if(t==='events')drawEvents();else if(t==='ai')drawAI();else if(t==='tagesablauf')drawTagesablauf();else if(t==='company')drawCompany();else if(t==='menuinfo')drawMenuInfo();else if(t==='gallery')drawGallery();}
 
 /* ---- STATUS / SERVICE-SCHALTER ---- */
 function drawStatus(){
@@ -4043,9 +4200,7 @@ async function verfSpeichern(text){
   const m=document.getElementById('verfMeldung');
   if(m){ m.className='vmeld an'; m.textContent='Wird gespeichert …'; }
   let r;
-  try{ r=await belksConfigSchreiben({zones:ZONES,offers:OFFERS,events:EVENTS,hours:HOURS_CFG,
-        aiEnabled:AI_ENABLED,company:COMPANY,gallery:GALLERY,deliveryCfg:DELIVERY_CFG,
-        restLoc:REST_LOC,services:SERVICES,verfuegbarkeit:VERF}); }
+  try{ r=await belksConfigSchreiben(aktuelleKonfig()); }
   catch(e){ r={ok:false,grund:(e&&e.message)||'Fehler'}; }
 
   if(r&&(r.ok||r.status===201||r.status===409)){
@@ -4060,6 +4215,73 @@ async function verfSpeichern(text){
     const m2=document.getElementById('verfMeldung');
     if(m2){ m2.className='vmeld an schlecht';
       m2.textContent='⚠️ NICHT gespeichert – die Änderung wurde zurückgenommen. Internet prüfen und nochmal versuchen.'; }
+    try{ belksSpeicherFehler(r,false); }catch(e){}
+  }
+}
+
+/* ═══ v526: TAGESABLAUF IM ADMIN ═══
+   Pro Standort pflegbar. Uhrzeiten sind von Haus aus leer - was hier
+   nicht eingetragen ist, steht auch nicht auf der Gaeste-Seite. */
+function drawTagesablauf(){
+  var t=tagesablauf();
+  var p=t.punkte||[];
+  $('#adminBody').innerHTML=`<div class="acard"><h3>☀️ Tagesablauf</h3>
+    <p class="hint">Zeigt den Gästen, warum sie zu welcher Tageszeit kommen sollen. Trage die Zeiten ein, die bei euch wirklich gelten – was leer bleibt, erscheint nicht auf der Seite.</p>
+    <div class="srow"><span>Abschnitt auf der Website zeigen</span>
+      <label class="switch"><input type="checkbox" id="taAn" ${t.an?'checked':''}><span class="slider"></span></label></div>
+    <div class="afield"><label>Überschrift</label>
+      <input id="taT" value="${verfEscape(t.titel||'')}" placeholder="Treffpunkt am Marktplatz"></div>
+    <div class="afield"><label>Einleitung</label>
+      <textarea id="taL" rows="3" placeholder="Ein bis zwei Sätze, die Lust machen vorbeizukommen.">${verfEscape(t.lede||'')}</textarea></div>
+    <div class="ta-edit">
+      ${p.map(function(x,i){ return `<div class="ta-ekarte">
+        <div class="ta-ekopf">
+          <div class="afield ta-eic"><label>Zeichen</label>
+            <input id="taI${i}" value="${verfEscape(x.ic||'')}" maxlength="4"></div>
+          <div class="afield" style="flex:1"><label>Uhrzeit</label>
+            <input id="taZ${i}" value="${verfEscape(x.zeit||'')}" placeholder="z. B. 8:00 – 11:00"></div>
+          <button class="btn-del" onclick="taWeg(${i})" title="Diesen Zeitpunkt entfernen">✕</button>
+        </div>
+        <div class="afield"><label>Name</label>
+          <input id="taN${i}" value="${verfEscape(x.titel||'')}" placeholder="Frühstück"></div>
+        <div class="afield" style="margin-bottom:0"><label>Text</label>
+          <textarea id="taX${i}" rows="3" placeholder="Ein Satz: was erwartet den Gast?">${verfEscape(x.text||'')}</textarea></div>
+      </div>`; }).join('')}
+    </div>
+    <button class="btn-ghost" onclick="taNeu()" style="margin-top:10px">+ Zeitpunkt hinzufügen</button>
+    <div id="taMeld" class="vmeld"></div>
+    <button class="btn-save" onclick="taSpeichern()" style="margin-top:12px">💾 Speichern</button>
+  </div>`;
+}
+/* Erst das Eingetippte einsammeln, dann die Liste aendern - sonst ist
+   weg, was seit dem letzten Zeichnen getippt wurde. */
+function taSammeln(){
+  var t=tagesablauf(), n=(t.punkte||[]).length, neu=[];
+  for(var i=0;i<n;i++){
+    var g=function(id){ var e=document.getElementById(id); return e?e.value:''; };
+    neu.push({ ic:g('taI'+i).trim(), zeit:g('taZ'+i).trim(),
+               titel:g('taN'+i).trim(), text:g('taX'+i).trim() });
+  }
+  var an=document.getElementById('taAn'), ti=document.getElementById('taT'), le=document.getElementById('taL');
+  return { an: an?an.checked:t.an, titel: ti?ti.value.trim():t.titel,
+           lede: le?le.value.trim():t.lede, punkte: neu };
+}
+function taNeu(){ TAGESABLAUF=taSammeln(); TAGESABLAUF.punkte.push({ic:'🍽️',zeit:'',titel:'',text:''}); drawTagesablauf(); }
+function taWeg(i){ TAGESABLAUF=taSammeln(); TAGESABLAUF.punkte.splice(i,1); drawTagesablauf(); }
+async function taSpeichern(){
+  var vorher=TAGESABLAUF;
+  TAGESABLAUF=taSammeln();
+  var m=document.getElementById('taMeld');
+  if(m){ m.className='vmeld an'; m.textContent='Wird gespeichert …'; }
+  var r;
+  try{ r=await belksConfigSchreiben(aktuelleKonfig()); }
+  catch(e){ r={ok:false,grund:(e&&e.message)||'Fehler'}; }
+  if(r&&(r.ok||r.status===201||r.status===409)){
+    try{ renderTagesablauf(); }catch(e){}
+    if(m){ m.className='vmeld an gut'; m.textContent='✓ Gespeichert'; }
+  } else {
+    TAGESABLAUF=vorher;
+    if(m){ m.className='vmeld an schlecht'; m.textContent='⚠️ NICHT gespeichert – die Änderung wurde zurückgenommen.'; }
     try{ belksSpeicherFehler(r,false); }catch(e){}
   }
 }
@@ -4109,7 +4331,7 @@ async function saveAiEnabled(){
      immer komplett geschrieben - fehlt das Feld an einer der beiden
      Stellen, loescht ein Speichern dort die Verfuegbarkeit wieder, und
      mitten im Betrieb waeren alle ausverkauften Gerichte zurueck. */
-  const cfg={zones:ZONES,offers:OFFERS,events:EVENTS,hours:HOURS_CFG,aiEnabled:AI_ENABLED,company:COMPANY,gallery:GALLERY,deliveryCfg:DELIVERY_CFG,restLoc:REST_LOC,services:SERVICES,verfuegbarkeit:VERF};
+  const cfg=aktuelleKonfig();
   try{
     const r=await belksConfigSchreiben(cfg);
     if(r.ok||r.status===201||r.status===409){
@@ -4410,7 +4632,7 @@ function applyTableQR(){
 /* INIT */
 $('#yr').textContent=new Date().getFullYear();
 checkOpen(); setInterval(checkOpen,60000);
-indexMenu(); renderMenu(); renderBeliebt(); updateCart(); drawReq(); renderGallery();
+indexMenu(); renderMenu(); renderBeliebt(); updateCart(); drawReq(); renderGallery(); renderTagesablauf();
 loadConfig();
 loadMenuFromCloud();
 resumeTracking();
