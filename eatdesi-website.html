@@ -693,6 +693,20 @@ footer .fl:hover{color:var(--akzent)}
   </div>
 </section>
 
+<!-- ============ TAGESABLAUF (v526) ============
+     Wird aus der Konfiguration gefuellt, siehe renderTagesablauf().
+     Leer bleibt der Abschnitt unsichtbar - kein leerer Rahmen auf der
+     Gaeste-Seite. -->
+<section class="sec tagesablauf" id="tagesablauf" style="display:none">
+  <div class="wrap">
+    <span class="eyebrow" id="taKicker"></span>
+    <h2 class="head" id="taTitel"></h2>
+    <p class="ta-lede" id="taLede"></p>
+    <ol class="ta-leiste" id="taLeiste"></ol>
+    <div class="ta-fuss" id="taFuss"></div>
+  </div>
+</section>
+
 <!-- ===================== HERO ===================== -->
 <section class="hero" id="top">
   <div class="wrap hero-in">
@@ -703,13 +717,23 @@ footer .fl:hover{color:var(--akzent)}
       </div>
       <h1>Trendiges Essen.<br><em>Frisch. Indisch. Anders.</em></h1>
       <p class="lede" data-lede-main>Currys, Smashed Burger, Tacos, Pizza & mehr – frisch von Familie Sidhu. Jetzt online bestellen:</p>
-      <div class="shopbar" style="margin:6px 0 14px">
+      <!-- ═══ v527: DIE BESTELLART STEHT NUR NOCH IM SHOP ═══
+           Hier standen dieselben drei Pillen (Abholung / Lieferung /
+           Vor Ort) ein zweites Mal. Der Shop fragt es gleich darunter
+           selbst - "Wie moechtest du bestellen?" - und erst dort
+           entscheidet es sich wirklich, naemlich beim Bestellen.
+           Zweimal dieselbe Wahl heisst fuer den Gast: hat meine erste
+           Antwort nicht gezaehlt?
+           Die Pillen bleiben als verstecktes Geruest stehen, weil
+           setMode()/updateShopModePills() sie weiter ansteuern - sie
+           einfach zu loeschen haette das Umschalten zerrissen. -->
+      <div class="shopbar" style="display:none">
         <div class="mode-pills" id="modePills">
           <button data-mode="abholung" class="on">🥡 Abholung</button>
           <button data-mode="lieferung">🛵 Lieferung</button>
           <button data-mode="dinein">🍽️ Vor Ort</button>
         </div>
-        <span style="font-size:13px;color:var(--paper-2);display:block;margin-top:8px" id="modeHint">Kostenlos abholen</span>
+        <span id="modeHint"></span>
       </div>
       <!-- v526: "Speisekarte ansehen & bestellen" stand hier ein zweites
            Mal - derselbe Knopf steht schon oben in den Quick-Links, nur
@@ -717,9 +741,11 @@ footer .fl:hover{color:var(--akzent)}
            untereinander lassen den Gast ueberlegen, ob sie dasselbe tun.
            Der Weg in die Karte bleibt ueber die Quick-Links oben und den
            Umschalter unter dem Hero. -->
-      <div class="hero-cta">
-        <a class="btn-ghost" href="#catering">Catering anfragen</a>
-      </div>
+      <!-- v527: "Catering anfragen" stand als einziger Knopf allein im
+           Hero, nachdem der doppelte Speisekarten-Knopf weg war. Catering
+           ist nicht das, womit ein Gast auf der Startseite anfaengt - es
+           steht oben in der Navigation und hat weiter unten einen eigenen
+           Abschnitt. -->
       <div class="hero-badges">
         <div>⏱️ <b>25–35 Min</b> Zubereitung</div>
         <div>🛵 Lieferung <b id="badgeLiefer">ab 9,90 €</b></div>
@@ -769,19 +795,6 @@ footer .fl:hover{color:var(--akzent)}
   </div>
 </section>
 
-<!-- ============ TAGESABLAUF (v526) ============
-     Wird aus der Konfiguration gefuellt, siehe renderTagesablauf().
-     Leer bleibt der Abschnitt unsichtbar - kein leerer Rahmen auf der
-     Gaeste-Seite. -->
-<section class="sec tagesablauf" id="tagesablauf" style="display:none">
-  <div class="wrap">
-    <span class="eyebrow">Hier bei uns</span>
-    <h2 class="head" id="taTitel"></h2>
-    <p class="ta-lede" id="taLede"></p>
-    <ol class="ta-leiste" id="taLeiste"></ol>
-    <div class="ta-fuss" id="taFuss"></div>
-  </div>
-</section>
 
 <!-- ===================== WIE WIR ARBEITEN ===================== -->
 <section class="sec" id="arbeit">
@@ -1395,8 +1408,14 @@ function tagesablaufVoreinstellung(){
   var fz = (typeof LOCATION_ID !== 'undefined' && LOCATION_ID === 'eatdesi-fz');
   return {
     an: fz,
+    /* v527: Der eingefuehrte Name bleibt vorn. Einheimische und Touristen
+       in Fritzlar kennen das Haus als Café Hahn - den Namen wegzulassen
+       hiesse, auf das Bekannteste zu verzichten, was der Standort hat. */
+    kicker: fz ? 'eatDeSi im Café Hahn' : 'Hier bei uns',
     titel: 'Treffpunkt am Marktplatz',
-    lede: 'Vom ersten Kaffee bis zum Abendessen – bei uns muss man nichts planen. Komm vorbei, such dir einen Platz, der Rest ergibt sich.',
+    lede: fz
+      ? 'Altes bewahren, Neues erleben – vom ersten Kaffee bis zum Abendessen. Komm vorbei, such dir einen Platz, der Rest ergibt sich.'
+      : 'Vom ersten Kaffee bis zum Abendessen – bei uns muss man nichts planen. Komm vorbei, such dir einen Platz, der Rest ergibt sich.',
     /* Zeiten bleiben leer, bis sie jemand eintraegt. Eine erfundene
        Uhrzeit auf der Gaeste-Seite waere schlimmer als gar keine. */
     punkte: [
@@ -1524,6 +1543,8 @@ function renderTagesablauf(){
   var punkte=(t.punkte||[]).filter(function(p){ return p && (p.titel||p.text); });
   if(!t.an || !punkte.length){ sec.style.display='none'; return; }
 
+  var k=document.getElementById('taKicker');
+  if(k){ k.textContent = t.kicker || 'Hier bei uns'; }
   var h=document.getElementById('taTitel'), l=document.getElementById('taLede');
   if(h) h.textContent = t.titel || 'Hier bei uns';
   if(l){ l.textContent = t.lede || ''; l.style.display = t.lede ? '' : 'none'; }
@@ -4229,6 +4250,8 @@ function drawTagesablauf(){
     <p class="hint">Zeigt den Gästen, warum sie zu welcher Tageszeit kommen sollen. Trage die Zeiten ein, die bei euch wirklich gelten – was leer bleibt, erscheint nicht auf der Seite.</p>
     <div class="srow"><span>Abschnitt auf der Website zeigen</span>
       <label class="switch"><input type="checkbox" id="taAn" ${t.an?'checked':''}><span class="slider"></span></label></div>
+    <div class="afield"><label>Kleine Zeile darüber</label>
+      <input id="taK" value="${verfEscape(t.kicker||'')}" placeholder="eatDeSi im Café Hahn"></div>
     <div class="afield"><label>Überschrift</label>
       <input id="taT" value="${verfEscape(t.titel||'')}" placeholder="Treffpunkt am Marktplatz"></div>
     <div class="afield"><label>Einleitung</label>
@@ -4262,8 +4285,10 @@ function taSammeln(){
     neu.push({ ic:g('taI'+i).trim(), zeit:g('taZ'+i).trim(),
                titel:g('taN'+i).trim(), text:g('taX'+i).trim() });
   }
-  var an=document.getElementById('taAn'), ti=document.getElementById('taT'), le=document.getElementById('taL');
-  return { an: an?an.checked:t.an, titel: ti?ti.value.trim():t.titel,
+  var an=document.getElementById('taAn'), ti=document.getElementById('taT'),
+      le=document.getElementById('taL'), ki=document.getElementById('taK');
+  return { an: an?an.checked:t.an, kicker: ki?ki.value.trim():t.kicker,
+           titel: ti?ti.value.trim():t.titel,
            lede: le?le.value.trim():t.lede, punkte: neu };
 }
 function taNeu(){ TAGESABLAUF=taSammeln(); TAGESABLAUF.punkte.push({ic:'🍽️',zeit:'',titel:'',text:''}); drawTagesablauf(); }
