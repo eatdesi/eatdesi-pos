@@ -457,6 +457,15 @@ footer .fl:hover{color:var(--akzent)}
 .vzeile{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid rgba(22,38,63,.08)}
 .vzeile:last-child{border-bottom:none}
 .vzeile.vaus .vname,.vzeile.vaus .vpreis{text-decoration:line-through;opacity:.5}
+/* v531: die zweite Entscheidung - erscheint nur, wenn etwas aus ist.
+   Bewusst zurueckhaltend: sie ist die Ausnahme, nicht der Normalfall. */
+.vkasse{padding:7px 13px 9px;background:rgba(232,120,30,.06);border-top:1px solid rgba(232,120,30,.2)}
+.vkasse-art{margin:0 0 7px;padding:7px 10px;border-radius:9px;border-top:none;
+  border:1px solid rgba(232,120,30,.22)}
+.vkasse-l{display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:12.5px;
+  line-height:1.45;color:var(--cream)}
+.vkasse-l input{margin:1px 0 0;flex:0 0 auto;width:17px;height:17px;accent-color:var(--akzent)}
+.vkasse-l i{font-style:normal;color:var(--paper-2);font-size:11.5px}
 .vname{flex:1;font-size:13.5px;color:var(--cream);line-height:1.35}
 .vpreis{font-size:12.5px;color:var(--paper-2);white-space:nowrap}
 .poly-edit{border:1px solid var(--line);border-radius:14px;padding:14px;margin:14px 0;background:rgba(22,38,63,.02)}
@@ -1414,7 +1423,8 @@ function indexMenu(){
 
    Geschrieben wird nur an EINER Stelle (Website-Admin), gelesen von
    Website und Kasse. Damit gibt es keinen Ueberschreib-Konflikt. */
-let VERF = { cats:{}, items:{}, stand:null };
+/* v531: "kasse" ist der zweite, getrennte Teil - siehe verfKasseCatAus(). */
+let VERF = { cats:{}, items:{}, kasse:{cats:{},items:{}}, stand:null };
 
 /* ═══ v526: TAGESABLAUF — WARUM HEUTE VORBEIKOMMEN ═══
    Fritzlar ist ein Haus am Marktplatz und den ganzen Tag offen:
@@ -1513,6 +1523,32 @@ function verfKey(cat, it){
 }
 function verfCatAus(cat){ return !!(VERF && VERF.cats && VERF.cats[cat]); }
 function verfItemAus(cat, it){ return !!(VERF && VERF.items && VERF.items[verfKey(cat,it)]); }
+
+/* ═══ v531: WEBSITE AUS IST NICHT DASSELBE WIE KASSE AUS ═══
+   Bis v530 hat ein Schalter beides getan. In der Praxis sind es aber
+   zwei verschiedene Entscheidungen:
+
+     "Kaffee gibt es online nicht"  -> nur die Website. Am Tisch wird
+                                       selbstverstaendlich Kaffee serviert.
+     "Butter Chicken ist aus"       -> beides. Auch der Kellner soll es
+                                       nicht mehr bonieren koennen.
+
+   Darum gibt es jetzt einen zweiten, ausdruecklichen Schalter. Die
+   Kasse liest NUR diesen (siehe belksIstAus dort). Was hier bereits
+   ausgeschaltet war, gilt damit ab sofort nur noch fuer die Website -
+   genau das war gewuenscht. */
+function verfKasseCatAus(cat){
+  return !!(VERF && VERF.kasse && VERF.kasse.cats && VERF.kasse.cats[cat]);
+}
+function verfKasseItemAus(cat, it){
+  return !!(VERF && VERF.kasse && VERF.kasse.items && VERF.kasse.items[verfKey(cat,it)]);
+}
+function verfKasseSicher(){
+  if(!VERF.kasse || typeof VERF.kasse!=='object') VERF.kasse={cats:{},items:{}};
+  if(!VERF.kasse.cats) VERF.kasse.cats={};
+  if(!VERF.kasse.items) VERF.kasse.items={};
+  return VERF.kasse;
+}
 /* Ist dieser Artikel gerade zu haben? Kategorie zaehlt mit. */
 function verfOffen(it){
   if(!it) return false;
@@ -1536,9 +1572,11 @@ async function verfAktualisieren(){
     const c=JSON.parse(j[0].value);
     if(c && c.verfuegbarkeit && typeof c.verfuegbarkeit==='object'){
       VERF={ cats:c.verfuegbarkeit.cats||{}, items:c.verfuegbarkeit.items||{},
+             kasse:{ cats:(c.verfuegbarkeit.kasse&&c.verfuegbarkeit.kasse.cats)||{},
+                     items:(c.verfuegbarkeit.kasse&&c.verfuegbarkeit.kasse.items)||{} },
              stand:c.verfuegbarkeit.stand||null };
     } else {
-      VERF={ cats:{}, items:{}, stand:null };   /* Eintrag entfernt = alles frei */
+      VERF={ cats:{}, items:{}, kasse:{cats:{},items:{}}, stand:null };   /* Eintrag entfernt = alles frei */
     }
     return true;
   }catch(e){ return false; }
@@ -3299,6 +3337,11 @@ async function loadConfig(){
       if(c.verfuegbarkeit && typeof c.verfuegbarkeit==='object'){
         VERF = { cats: c.verfuegbarkeit.cats || {},
                  items: c.verfuegbarkeit.items || {},
+                 /* v531: getrennter Teil fuer die Kassen-Sperre. Fehlt er,
+                    ist nichts gesperrt - alte Einstellungen gelten damit
+                    nur noch fuer die Website. */
+                 kasse: { cats: (c.verfuegbarkeit.kasse && c.verfuegbarkeit.kasse.cats) || {},
+                          items: (c.verfuegbarkeit.kasse && c.verfuegbarkeit.kasse.items) || {} },
                  stand: c.verfuegbarkeit.stand || null };
       }
     }}
@@ -4212,7 +4255,12 @@ function verfRender(){
         <span class="vzahl">${ausHier?(ausHier+' von '+webArtikel.length+' aus'):(webArtikel.length+' Artikel')}</span>
         <label class="switch"><input type="checkbox" ${catAus?'':'checked'}
           onchange="verfKatSchalten(${ki},this.checked)"><span class="slider"></span></label>
-      </div>`;
+      </div>
+      ${catAus?`<div class="vkasse">
+        <label class="vkasse-l"><input type="checkbox" ${verfKasseCatAus(cat)?'checked':''}
+          onchange="verfKatKasse(${ki},this.checked)">
+          <span>Auch in der Kasse sperren <i>– wenn es wirklich aus ist und auch am Tisch keiner mehr bestellen kann</i></span>
+        </label></div>`:''}`;
     if(offen){
       zeilen+='<div class="vliste">';
       webArtikel.forEach(function(it){
@@ -4223,7 +4271,12 @@ function verfRender(){
           <span class="vpreis">${(Number(it.price)||0).toFixed(2)} €</span>
           <label class="switch small"><input type="checkbox" ${iAus?'':'checked'} ${catAus?'disabled':''}
             onchange="verfItemSchalten(${ki},'${verfEscape(verfKey(cat,it)).replace(/'/g,"&#39;")}',this.checked)"><span class="slider"></span></label>
-        </div>`;
+        </div>
+        ${(iAus&&!catAus)?`<div class="vkasse vkasse-art">
+          <label class="vkasse-l"><input type="checkbox" ${verfKasseItemAus(cat,it)?'checked':''}
+            onchange="verfItemKasse(${ki},'${verfEscape(verfKey(cat,it)).replace(/'/g,"&#39;")}',this.checked)">
+            <span>Auch in der Kasse sperren</span>
+          </label></div>`:''}`;
       });
       if(catAus) zeilen+='<p class="hint" style="margin:6px 0 0">Die ganze Kategorie ist ausgeblendet – einzelne Artikel lassen sich erst wieder schalten, wenn die Kategorie an ist.</p>';
       zeilen+='</div>';
@@ -4233,7 +4286,7 @@ function verfRender(){
 
   const stand=VERF.stand?('zuletzt geändert '+new Date(VERF.stand).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})):'';
   return `<div class="acard"><h3>🚦 Heute verfügbar</h3>
-    <p class="hint">Was gerade aus ist, hier ausschalten – der Gast sieht es sofort nicht mehr, und in der Kasse lässt es sich nicht mehr bonieren. Die Preise und Gerichte selbst bleiben unberührt.</p>
+    <p class="hint">Der Schalter nimmt es <b>von der Website</b> – der Gast sieht es sofort nicht mehr. <b>Am Tisch ändert sich nichts</b>, Kaffee wird also weiter serviert. Ist etwas wirklich ausverkauft, erscheint darunter ein zweiter Schalter, der es auch in der Kasse sperrt. Preise und Gerichte selbst bleiben unberührt.</p>
     <div class="vstatus ${ausGesamt?'warn':'ok'}">
       <div>
         <b>${ausGesamt?('⚠️ '+ausGesamt+' Artikel ausgeblendet'+(katsAus?(', davon '+katsAus+' ganze Kategorie'+(katsAus>1?'n':'')):'')):'✅ Alles verfügbar'}</b>
@@ -4254,16 +4307,41 @@ function verfKlappe(ki){
 async function verfKatSchalten(ki,an){
   const cat=(window._verfKats||[])[ki];
   if(!cat) return;
-  if(an) delete VERF.cats[cat]; else VERF.cats[cat]=1;
-  await verfSpeichern(an?('Kategorie „'+cat+'" wieder verfügbar'):('Kategorie „'+cat+'" ausgeblendet'));
+  const k=verfKasseSicher();
+  if(an){ delete VERF.cats[cat]; delete k.cats[cat]; }   /* v531: wieder frei = ueberall frei */
+  else VERF.cats[cat]=1;
+  await verfSpeichern(an?('Kategorie „'+cat+'" wieder verfügbar'):('Kategorie „'+cat+'" von der Website genommen'));
 }
 async function verfItemSchalten(ki,key,an){
   if(!key) return;
-  if(an) delete VERF.items[key]; else VERF.items[key]=1;
-  await verfSpeichern(an?'Wieder verfügbar':'Ausgeblendet');
+  const k=verfKasseSicher();
+  if(an){ delete VERF.items[key]; delete k.items[key]; }  /* v531 */
+  else VERF.items[key]=1;
+  await verfSpeichern(an?'Wieder verfügbar':'Von der Website genommen');
+}
+
+/* ═══ v531: DIE ZWEITE, AUSDRUECKLICHE ENTSCHEIDUNG ═══
+   Erscheint erst, wenn etwas von der Website genommen wurde. Solange
+   niemand hier tippt, aendert sich am Tisch nichts - das war der Fehler
+   bis v530.
+   Umgekehrt gilt: was in der Kasse gesperrt ist, muss auch online weg
+   sein. Ein Gericht, das der Kellner nicht bonieren kann, darf ein Gast
+   erst recht nicht bestellen. */
+async function verfKatKasse(ki,sperren){
+  const cat=(window._verfKats||[])[ki];
+  if(!cat) return;
+  const k=verfKasseSicher();
+  if(sperren){ k.cats[cat]=1; VERF.cats[cat]=1; } else delete k.cats[cat];
+  await verfSpeichern(sperren?('„'+cat+'" auch in der Kasse gesperrt'):('„'+cat+'" in der Kasse wieder frei'));
+}
+async function verfItemKasse(ki,key,sperren){
+  if(!key) return;
+  const k=verfKasseSicher();
+  if(sperren){ k.items[key]=1; VERF.items[key]=1; } else delete k.items[key];
+  await verfSpeichern(sperren?'Auch in der Kasse gesperrt':'In der Kasse wieder frei');
 }
 async function verfAllesFrei(){
-  VERF.cats={}; VERF.items={};
+  VERF.cats={}; VERF.items={}; VERF.kasse={cats:{},items:{}};   /* v531 */
   await verfSpeichern('Alles wieder verfügbar');
 }
 /* Speichern, und erst wenn es wirklich geschrieben ist, die Anzeige
