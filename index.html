@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v529</title>
+<title>eatDeSi POS v530</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8095,9 +8095,23 @@ try{
   setInterval(function(){ try{ window.belksVerfLaden(); }catch(e){} }, 60000);
 }catch(e){}
 
+/* ═══ v530: TRINKGELD GETRENNT NACH ZAHLART ═══
+   Das Trinkgeld steckt NICHT in o.total - es steht daneben (siehe
+   totalWithTG beim Kassieren). Im Bericht stand deshalb ein einziger
+   Trinkgeld-Betrag fuer Bar und Karte zusammen.
+
+   Fuer die Abstimmung mit dem Kartenanbieter ist das unbrauchbar: der
+   zahlt Kartenumsatz PLUS Kartentrinkgeld in einer Summe aus. Ohne die
+   Trennung laesst sich die Auszahlung nicht nachrechnen.
+
+   Bei getrennter Zahlung traegt jeder Teil sein eigenes Trinkgeld
+   (splitDetails[].trinkgeld) - dann wird exakt zugeordnet, nicht
+   geschaetzt. */
 function belksZahlarten(o){
   var bar = 0, karte = 0, sonst = 0;
-  if(!o) return { bar: 0, karte: 0, sonst: 0, gutschein: 0 };
+  var barTG = 0, karteTG = 0, sonstTG = 0;   /* v530 */
+  if(!o) return { bar: 0, karte: 0, sonst: 0, gutschein: 0,
+                  barTG: 0, karteTG: 0, sonstTG: 0 };
   /* ═══ v328: EINGELOESTER GUTSCHEIN IST EINE ZAHLART ═══
      Der Umsatz (o.total) bleibt in voller Hoehe stehen und wird normal
      versteuert. In die Geldschublade kommt aber nur der Rest. Wer das
@@ -8112,9 +8126,10 @@ function belksZahlarten(o){
       var d = det[i] || {};
       var betrag = Number(d.amount) || 0;
       var dm = belksZahlartNormal(d.method);   /* v525 */
-      if(dm === 'Bar') bar += betrag;
-      else if(dm === 'Karte') karte += betrag;
-      else sonst += betrag;
+      var dtg = Number(d.trinkgeld) || 0;      /* v530 */
+      if(dm === 'Bar'){ bar += betrag; barTG += dtg; }
+      else if(dm === 'Karte'){ karte += betrag; karteTG += dtg; }
+      else { sonst += betrag; sonstTG += dtg; }
     }
     /* Rundungsrest gegen den tatsaechlich gezahlten Betrag ausgleichen. */
     var summe = bar + karte + sonst;
@@ -8122,14 +8137,17 @@ function belksZahlarten(o){
     if(Math.abs(rest) >= 0.01 && Math.abs(rest) < 1){
       if(karte >= bar) karte += rest; else bar += rest;
     }
-    return { bar: Math.round(bar*100)/100, karte: Math.round(karte*100)/100, sonst: Math.round(sonst*100)/100, gutschein: gut };
+    return { bar: Math.round(bar*100)/100, karte: Math.round(karte*100)/100, sonst: Math.round(sonst*100)/100, gutschein: gut,
+             barTG: Math.round(barTG*100)/100, karteTG: Math.round(karteTG*100)/100, sonstTG: Math.round(sonstTG*100)/100 };   /* v530 */
   }
   /* v525: ueber die Uebersetzung, damit auch Bestellungen zaehlen, die
      schon mit "bar"/"ec" in der Datenbank liegen - ohne sie anzufassen. */
   var pm = belksZahlartNormal(o.payMethod);
-  if(pm === 'Bar') return { bar: ziel, karte: 0, sonst: 0, gutschein: gut };
-  if(pm === 'Karte') return { bar: 0, karte: ziel, sonst: 0, gutschein: gut };
-  return { bar: 0, karte: 0, sonst: ziel, gutschein: gut };
+  /* v530: ohne getrennte Zahlung folgt das Trinkgeld der Zahlart des Belegs. */
+  var tg = Number(o.trinkgeld) || 0;
+  if(pm === 'Bar') return { bar: ziel, karte: 0, sonst: 0, gutschein: gut, barTG: tg, karteTG: 0, sonstTG: 0 };
+  if(pm === 'Karte') return { bar: 0, karte: ziel, sonst: 0, gutschein: gut, barTG: 0, karteTG: tg, sonstTG: 0 };
+  return { bar: 0, karte: 0, sonst: ziel, gutschein: gut, barTG: 0, karteTG: 0, sonstTG: tg };
 }
 /* v328: wie viel wurde im Zeitraum mit Gutschein bezahlt. */
 function belksSummeGutscheinEingeloest(liste){
@@ -8175,6 +8193,11 @@ function belksSummeGutschein(liste){
 }
 function belksSummeBar(liste){ return (liste||[]).reduce(function(s,o){ return s + belksZahlarten(o).bar; }, 0); }
 function belksSummeKarte(liste){ return (liste||[]).reduce(function(s,o){ return s + belksZahlarten(o).karte; }, 0); }
+/* v530: Trinkgeld getrennt - fuer die Abstimmung der Kartenauszahlung. */
+function belksSummeTrinkgeldBar(liste){ return Math.round((liste||[]).reduce(function(s,o){ return s + (belksZahlarten(o).barTG||0); }, 0)*100)/100; }
+function belksSummeTrinkgeldKarte(liste){ return Math.round((liste||[]).reduce(function(s,o){ return s + (belksZahlarten(o).karteTG||0); }, 0)*100)/100; }
+window.belksSummeTrinkgeldBar = belksSummeTrinkgeldBar;
+window.belksSummeTrinkgeldKarte = belksSummeTrinkgeldKarte;
 
 // ===== ROH-DRUCK ÜBER TCP (Port 9100) — für Nicht-Epson-WLAN-Drucker =====
 // Warum es das braucht: ePOS-Print ist eine Epson-Erfindung. MUNBYN, Xprinter
@@ -18140,6 +18163,12 @@ function DayEndView({
   /* Kassenbestand: Umsatz PLUS verkaufte Gutscheine. */
   const bar = belksSummeBar(filtered) + belksSummeBar(gutList);
   const karte = belksSummeKarte(filtered) + belksSummeKarte(gutList);
+  /* v530: Trinkgeld nach Zahlart. Gutscheinverkaeufe haben keins, werden
+     aber der Vollstaendigkeit halber mitgezaehlt. */
+  const tgBar = Math.round((belksSummeTrinkgeldBar(filtered) + belksSummeTrinkgeldBar(gutList)) * 100) / 100;
+  const tgKarte = Math.round((belksSummeTrinkgeldKarte(filtered) + belksSummeTrinkgeldKarte(gutList)) * 100) / 100;
+  /* Das, was der Kartenanbieter auszahlt: Umsatz + Trinkgeld auf Karte. */
+  const karteAuszahlung = Math.round((karte + tgKarte) * 100) / 100;
   const netto = rev - tax7 - tax19;
   // KANAL-AUFSCHLÜSSELUNG (Finanzamt: jeder Bestellweg getrennt)
   const channelStats = {};
@@ -18170,7 +18199,17 @@ function DayEndView({
       L += '<div class="line"></div>';
       zeile("Bar", fmt(bar));
       zeile("Karte", fmt(karte));
-      if (trinkgeldTotal > 0) zeile("Trinkgeld", fmt(trinkgeldTotal));
+      /* v530: getrennt, damit sich die Kartenauszahlung vom Bon
+         nachrechnen laesst. Die Gesamtzeile bleibt - sie stand bisher
+         dort und wird in Unterlagen weiterverwendet. */
+      if (tgBar > 0)   zeile("Trinkgeld Bar", fmt(tgBar));
+      if (tgKarte > 0) zeile("Trinkgeld Karte", fmt(tgKarte));
+      if (trinkgeldTotal > 0) zeile("Trinkgeld gesamt", fmt(trinkgeldTotal));
+      if (karte > 0 || tgKarte > 0) {
+        L += '<div class="line"></div>';
+        zeile("Karte + TG (Auszahlung)", fmt(karteAuszahlung));
+        zeile("Bar + TG (Schublade)", fmt(Math.round((bar + tgBar) * 100) / 100));
+      }
       if (gutVerk > 0) zeile("Gutschein-Verkauf", fmt(gutVerk));
       if (gutEin > 0)  zeile("Mit Gutschein bez.", fmt(gutEin));
       if (exp > 0)     zeile("Ausgaben", "-" + fmt(exp));
@@ -18514,8 +18553,14 @@ ${filtered.map((o, i) => {
     l: "💳 Karte",
     v: fmt(karte)
   }, {
-    l: "🌟 Trinkgeld",
-    v: fmt(trinkgeldTotal)
+    /* v530: Trinkgeld getrennt. Zusammen war es fuer die Abstimmung der
+       Kartenauszahlung unbrauchbar - der Anbieter zahlt Kartenumsatz und
+       Kartentrinkgeld in einer Summe aus. */
+    l: "🌟 Trinkgeld Bar",
+    v: fmt(tgBar)
+  }, {
+    l: "🌟 Trinkgeld Karte",
+    v: fmt(tgKarte)
   }, {
     l: "💸 Ausgaben",
     v: `-${fmt(exp)}`
@@ -18583,7 +18628,32 @@ ${filtered.map((o, i) => {
       fontSize: 32,
       marginBottom: 6
     }
-  }, "\uD83D\uDCED"), "Keine Daten f\xFCr diesen Zeitraum"), (tax7 > 0 || tax19 > 0) && /*#__PURE__*/React.createElement("div", {
+  }, "\uD83D\uDCED"), "Keine Daten f\xFCr diesen Zeitraum"),
+
+  /* \u2550\u2550\u2550 v530: ABSTIMMUNG MIT DEM KARTENANBIETER \u2550\u2550\u2550
+     Der Anbieter zahlt Kartenumsatz UND Kartentrinkgeld in einer Summe
+     aus. Solange im Bericht nur ein gemeinsames Trinkgeld stand, liess
+     sich die Auszahlung nicht nachrechnen. Hier steht jetzt genau der
+     Betrag, der auf dem Abrechnungsbeleg stehen muss. */
+  (karte > 0 || tgKarte > 0) && React.createElement("div", {
+    style: { background:"#fff", borderRadius:12, padding:14, marginBottom:14,
+             boxShadow:"0 1px 4px #0001" }
+  },
+    React.createElement("div", { style:{fontWeight:700,fontSize:13,marginBottom:10} },
+      "\uD83D\uDCB3 Abstimmung Kartenzahlung"),
+    React.createElement("div", { style:{display:"flex",justifyContent:"space-between",padding:"7px 0",borderBottom:"1px solid #f5f5f5",fontSize:13} },
+      React.createElement("span", null, "Kartenumsatz"), React.createElement("span", null, fmt(karte))),
+    React.createElement("div", { style:{display:"flex",justifyContent:"space-between",padding:"7px 0",borderBottom:"1px solid #f5f5f5",fontSize:13} },
+      React.createElement("span", null, "+ Trinkgeld auf Karte"), React.createElement("span", null, fmt(tgKarte))),
+    React.createElement("div", { style:{display:"flex",justifyContent:"space-between",padding:"9px 0 2px",fontWeight:800,fontSize:14} },
+      React.createElement("span", null, "= Auszahlung erwartet"),
+      React.createElement("span", { style:{color:C.green} }, fmt(karteAuszahlung))),
+    React.createElement("div", { style:{fontSize:11,color:"#777",marginTop:6,lineHeight:1.5} },
+      "Dieser Betrag muss der Abrechnung des Kartenanbieters entsprechen (vor dessen Geb\u00FChren). Bargeld in der Schublade: ",
+      fmt(bar + tgBar), ".")
+  ),
+
+  (tax7 > 0 || tax19 > 0) && /*#__PURE__*/React.createElement("div", {
     style: {
       background: "#fff",
       borderRadius: 12,
@@ -27646,7 +27716,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v529"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v530"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
