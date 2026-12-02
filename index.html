@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v525</title>
+<title>eatDeSi POS v529</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -18057,9 +18057,45 @@ function DayEndView({
     to,
     label
   } = getPeriodRange(period, customFrom, customTo);
+
+  /* ═══ v529: FEHLENDE BESTELLUNGEN NACHLADEN ═══
+     Siehe belksBerichtLaden: der laufende Abgleich holt nur 7 Tage, ein
+     Monatsbericht braucht aber den ganzen Monat - auch die Bestellungen
+     der anderen Geraete. Nachgeladen wird NUR fuer die Anzeige; der
+     lokale Speicher bleibt unberuehrt. */
+  const [wolke, setWolke] = useState(null);
+  const [wolkeStand, setWolkeStand] = useState('laedt');
+  React.useEffect(() => {
+    let weg = false;
+    setWolke(null); setWolkeStand('laedt');
+    (async () => {
+      let e = null;
+      try { e = await window.belksBerichtLaden(from, to); } catch(err) { e = null; }
+      if (weg) return;
+      if (e) { setWolke(e); setWolkeStand('ok'); }
+      else { setWolke(null); setWolkeStand('fehler'); }
+    })();
+    return () => { weg = true; };
+    /* Absichtlich period/custom* als Abhaengigkeit, nicht from/to: das sind
+       bei jedem Rendern neue Date-Objekte - der Abruf liefe sonst endlos. */
+  }, [period, customFrom, customTo]);
+
+  /* Vereinigung: lokal hat Vorrang. Das Geraet, das kassiert hat, kennt
+     Felder, die in der Cloud fehlen koennen - also wird eine lokale
+     Buchung nie durch die Cloud-Fassung ersetzt, nur Fehlendes ergaenzt. */
+  const _vereint = React.useMemo(() => {
+    const lokal = completedOrders || [];
+    if (!wolke || !wolke.buchungen) return { alle: lokal, dazu: 0 };
+    const haben = {};
+    lokal.forEach(o => { if (o && o.bonNr != null) haben[String(o.bonNr)] = 1; });
+    const zusatz = wolke.buchungen.filter(o => o && o.bonNr != null && !haben[String(o.bonNr)]);
+    return { alle: lokal.concat(zusatz), dazu: zusatz.length };
+  }, [completedOrders, wolke]);
+  const alleOrders = _vereint.alle;
+
   /* v327: Gutschein-Verkaeufe gehoeren nicht in den Umsatz und nicht in
      den MwSt-Ausweis - sie stehen weiter unten in einer eigenen Zeile. */
-  const imZeitraum = completedOrders.filter(o => {
+  const imZeitraum = alleOrders.filter(o => {   /* v529: lokal + nachgeladen */
     if (isPendingOnline(o)) return false; // noch nicht angenommen -> nicht zählen
     if (typeof o.note === 'string' && o.note.indexOf('[ABGELEHNT]') !== -1) return false;
     const d = new Date(o.time);
@@ -18071,7 +18107,7 @@ function DayEndView({
      imZeitraum wirft sie oben heraus (richtig - sie sind kein Umsatz), im
      Bericht fehlten sie danach vollstaendig. Fuer das Finanzamt ist gerade
      die Stornierung der interessante Vorgang: sie muss belegt sein. */
-  const stornos = completedOrders.filter(o => {
+  const stornos = alleOrders.filter(o => {   /* v529 */
     if (!o || !o.storniert) return false;
     if (isPendingOnline(o)) return false;
     /* v430: Ein Storno VOR der Zahlung steht seit v430 auch in
@@ -18421,7 +18457,36 @@ ${filtered.map((o, i) => {
       fontSize: 14,
       marginBottom: 10
     }
-  }, label, " \u2014 \xDCbersicht"), /*#__PURE__*/React.createElement("div", {
+  }, label, " \u2014 \xDCbersicht"),
+  /* \u2550\u2550\u2550 v529: WOHER KOMMEN DIE ZAHLEN? \u2550\u2550\u2550
+     Genau diese Zeile fehlte, als der Novemberbericht 1.606 EUR zeigte und
+     der Kartenanbieter 3.032 EUR abgerechnet hatte. Man sah nicht, dass
+     der Bericht nur die Bestellungen DIESES Geraets kannte.
+     Jetzt steht da, wie viele nachgeladen wurden und von wie vielen
+     Geraeten die Bestellungen stammen. Steht dort "1 Ger\u00e4t" und es fehlt
+     trotzdem Geld, wurden die Bestellungen nie in die Kasse eingegeben -
+     dann hilft kein Nachladen, sondern nur das Gespraech im Betrieb. */
+  React.createElement("div", {
+    style: {
+      fontSize: 11, lineHeight: 1.5, marginBottom: 10, padding: "7px 9px",
+      borderRadius: 8,
+      background: wolkeStand === 'fehler' ? "#FFF3E0" : "#F1F8E9",
+      color: wolkeStand === 'fehler' ? "#E65100" : "#33691E",
+      border: "1px solid " + (wolkeStand === 'fehler' ? "#FFCC80" : "#C5E1A5")
+    }
+  },
+    wolkeStand === 'laedt'
+      ? "\u23f3 Zeitraum wird aus der Cloud nachgeladen \u2026"
+      : wolkeStand === 'fehler'
+        ? "\u26a0\ufe0f Cloud nicht erreichbar \u2013 gezeigt werden nur die Bestellungen dieses Ger\u00e4ts. F\u00fcr die Buchhaltung bitte mit Internet erneut \u00f6ffnen."
+        : ("\u2601\ufe0f " + filtered.length + " Bestellungen"
+           + (_vereint.dazu > 0 ? (" \u00b7 davon " + _vereint.dazu + " von anderen Ger\u00e4ten nachgeladen") : " \u00b7 nichts nachzuladen")
+           + ((wolke && wolke.geraete && wolke.geraete.length)
+               ? (" \u00b7 " + wolke.geraete.length + " Ger\u00e4t" + (wolke.geraete.length > 1 ? "e" : "") + " im Zeitraum")
+               : "")
+           + ((wolke && wolke.abgeschnitten) ? " \u00b7 \u26a0\ufe0f sehr viele Bestellungen, Liste gek\u00fcrzt" : ""))
+  ),
+  /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
       gridTemplateColumns: "1fr 1fr",
@@ -19869,7 +19934,38 @@ function ReportsView({
   const now = new Date();
   const start = new Date(now);
   start.setDate(now.getDate() - days);
-  const filtered = completedOrders.filter(o => new Date(o.time) >= start);
+
+  /* ═══ v529: AUCH HIER DEN ZEITRAUM NACHLADEN ═══
+     Die Rechnung unten war immer richtig - es fehlten die Daten. Weil
+     der Abgleich die lokale Ablage auf 7 Tage stutzte (siehe
+     mergeRemoteOrders), standen "7 Tage" und "30 Tage" auf derselben
+     Zahl: vor einer Woche war schlicht nichts mehr da.
+     Wuerde nur der Tagesabschluss nachladen und diese Ansicht nicht,
+     zeigten zwei Ansichten der Kasse zwei verschiedene Umsaetze - das
+     waere schlimmer als der Fehler selbst. */
+  const [wolke, setWolke] = useState(null);
+  const [wolkeStand, setWolkeStand] = useState('laedt');
+  React.useEffect(() => {
+    let weg = false;
+    setWolke(null); setWolkeStand('laedt');
+    (async () => {
+      let e = null;
+      try { e = await window.belksBerichtLaden(start, now); } catch(err) { e = null; }
+      if (weg) return;
+      if (e) { setWolke(e); setWolkeStand('ok'); } else { setWolke(null); setWolkeStand('fehler'); }
+    })();
+    return () => { weg = true; };
+  }, [period]);
+
+  const _alle = React.useMemo(() => {
+    const lokal = completedOrders || [];
+    if (!wolke || !wolke.buchungen) return lokal;
+    const haben = {};
+    lokal.forEach(o => { if (o && o.bonNr != null) haben[String(o.bonNr)] = 1; });
+    return lokal.concat(wolke.buchungen.filter(o => o && o.bonNr != null && !haben[String(o.bonNr)]));
+  }, [completedOrders, wolke]);
+
+  const filtered = _alle.filter(o => new Date(o.time) >= start);
   const totalRev = filtered.reduce((s, o) => s + o.total, 0);
   const totalExp = expenses.filter(e => new Date(e.time) >= start).reduce((s, e) => s + e.amount, 0);
   const tax7total = filtered.reduce((s, o) => s + calcTax7(o.items || []), 0);
@@ -19929,7 +20025,26 @@ function ReportsView({
       fontWeight: 600,
       fontSize: 12
     }
-  }, l))), /*#__PURE__*/React.createElement("div", {
+  }, l))),
+  /* v529: dieselbe Herkunftszeile wie im Tagesabschluss. */
+  React.createElement("div", {
+    style: {
+      fontSize: 11, lineHeight: 1.5, marginBottom: 12, padding: "7px 9px", borderRadius: 8,
+      background: wolkeStand === 'fehler' ? "#FFF3E0" : "#F1F8E9",
+      color: wolkeStand === 'fehler' ? "#E65100" : "#33691E",
+      border: "1px solid " + (wolkeStand === 'fehler' ? "#FFCC80" : "#C5E1A5")
+    }
+  },
+    wolkeStand === 'laedt'
+      ? "⏳ Zeitraum wird aus der Cloud nachgeladen …"
+      : wolkeStand === 'fehler'
+        ? "⚠️ Cloud nicht erreichbar – gezeigt werden nur die Bestellungen dieses Geräts."
+        : ("☁️ " + filtered.length + " Bestellungen"
+           + ((wolke && wolke.geraete && wolke.geraete.length)
+               ? (" · " + wolke.geraete.length + " Gerät" + (wolke.geraete.length > 1 ? "e" : "") + " im Zeitraum")
+               : ""))
+  ),
+  /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
       gridTemplateColumns: "1fr 1fr",
@@ -27531,7 +27646,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v525"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v529"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -40765,13 +40880,14 @@ async function pullStateFromSupabase(key) {
 // Orders aus Cloud uebernehmen - SUPABASE IST DER MASTER.
 // Alle Geraete zeigen denselben Stand. Lokale Orders die noch nicht gepusht
 // wurden (offline erstellt) bleiben erhalten bis sie hochgeladen sind.
-function mergeRemoteOrders(remoteOrders) {
-  if (!remoteOrders) return false;
-  var local = JSON.parse(localStorage.getItem('eatdesi_orders') || '[]');
-
-  // Remote (Cloud) -> in App-Format umwandeln, indiziert nach bonNr
-  var remoteByBon = {};
-  remoteOrders.forEach(function(ro) {
+/* ═══ v529: EINE UMWANDLUNG FUER ALLE WEGE ═══
+   Eine Zeile aus eatdesi_orders in eine Buchung der Kasse verwandeln.
+   Stand bisher mitten in mergeRemoteOrders. Der Bericht laedt jetzt
+   selbst aus der Cloud nach - rechnete er dort auch nur "so aehnlich",
+   staenden in zwei Berichten zwei Zahlen. Also gibt es die Umwandlung
+   genau einmal, mitsamt der Preis-Pruefung aus v525 und den extra-
+   Feldern (Trinkgeld, Rabatt, Gutschein, getrennte Zahlung). */
+function belksZeileZuBuchung(ro) {
     var items = [];
     try { items = JSON.parse(ro.items || '[]'); } catch(e) {}
     /* Web-Shop/Online-Items haben nur "price" — POS rechnet/druckt mit
@@ -40822,7 +40938,7 @@ function mergeRemoteOrders(remoteOrders) {
     /* v296: Steht "Takeaway ..." im Tischfeld, war es nie ein Tisch. */
     var _ausser = belksIstAusserHaus(ro.table_id);
     var _typ = _ausser ? (String(ro.table_id).indexOf('Lieferung') >= 0 ? 'Lieferung' : 'Abholung') : null;
-    remoteByBon[String(ro.bon_nr || '')] = {
+    var _b = {
       bonNr: ro.bon_nr, tableId: _ausser ? null : ro.table_id, items: items, total: ro.total,
       isTakeaway: _ausser || undefined, orderType: _typ || undefined,
       label: _ausser ? ('Takeaway ' + _typ) : undefined,
@@ -40839,7 +40955,64 @@ function mergeRemoteOrders(remoteOrders) {
     /* v334: Trinkgeld, Rabatt, Gutschein- und Liefergebuehr-Angaben aus der
        Spalte `extra` zurueckholen. Ohne sie zeigte ein zweites Geraet einen
        anderen Bericht als das Geraet, das kassiert hat. */
-    belksExtraAnwenden(remoteByBon[String(ro.bon_nr || '')], ro.extra);
+    belksExtraAnwenden(_b, ro.extra);
+  return _b;
+}
+window.belksZeileZuBuchung = belksZeileZuBuchung;
+
+/* ═══ v529: DER BERICHT HOLT SEINEN ZEITRAUM SELBST ═══
+   Der laufende Abgleich holt bewusst nur die letzten 7 Tage - fuer den
+   Betrieb richtig, fuer einen Monatsbericht falsch. Eine Bestellung, die
+   ein ANDERES Geraet aufgenommen hat und aelter als 7 Tage ist, kam hier
+   nie an. Der Novemberbericht zeigte deshalb nur die Bestellungen dieses
+   Geraets - bei zwei Geraeten ungefaehr die Haelfte. Fuer die
+   Buchhaltung ist das unbrauchbar.
+
+   Darum fragt der Bericht fuer SEINEN Zeitraum direkt nach, seitenweise
+   (eine Abfrage liefert hoechstens 1000 Zeilen). Das Ergebnis geht NICHT
+   in den lokalen Speicher: eine volle Jahresabfrage wuerde ihn sprengen,
+   und die lokale Ablage soll bleiben, was sie ist.
+
+   Geliefert wird auch, von welchen Geraeten die Bestellungen stammen -
+   daran sieht man, ob ueberhaupt mehrere im Spiel sind. */
+window.belksBerichtLaden = async function(von, bis){
+  try{
+    if(typeof LOCATION_ID==='undefined' || !LOCATION_ID) return null;
+    var vonISO=new Date(von).toISOString(), bisISO=new Date(bis).toISOString();
+    var basis='/rest/v1/eatdesi_orders?location_id=eq.'+LOCATION_ID
+            + '&created_at=gte.'+encodeURIComponent(vonISO)
+            + '&created_at=lte.'+encodeURIComponent(bisISO)
+            + '&order=created_at.asc';
+    var alle=[], seite=0, PRO=1000, MAX=30;   /* bis 30.000 Bestellungen */
+    while(seite<MAX){
+      var r=await supaFetch(basis+'&limit='+PRO+'&offset='+(seite*PRO));
+      if(!r.ok) return null;
+      var rows=await r.json();
+      if(!Array.isArray(rows)) return null;
+      alle=alle.concat(rows);
+      if(rows.length<PRO) break;
+      seite++;
+    }
+    var geraete={};
+    alle.forEach(function(ro){ var d=ro && ro.device_id; if(d) geraete[d]=(geraete[d]||0)+1; });
+    var buchungen=[];
+    alle.forEach(function(ro){
+      try{ buchungen.push(belksZeileZuBuchung(ro)); }catch(e){}
+    });
+    return { buchungen: buchungen, zeilen: alle.length,
+             geraete: Object.keys(geraete), proGeraet: geraete,
+             abgeschnitten: (seite>=MAX) };
+  }catch(e){ return null; }
+};
+
+function mergeRemoteOrders(remoteOrders) {
+  if (!remoteOrders) return false;
+  var local = JSON.parse(localStorage.getItem('eatdesi_orders') || '[]');
+
+  // Remote (Cloud) -> in App-Format umwandeln, indiziert nach bonNr
+  var remoteByBon = {};
+  remoteOrders.forEach(function(ro) {
+    remoteByBon[String(ro.bon_nr || '')] = belksZeileZuBuchung(ro);   /* v529 */
     // DEBUG: jede Web/Online-relevante Order loggen
     try {
       var _n = ro.note || '';
@@ -40849,9 +41022,28 @@ function mergeRemoteOrders(remoteOrders) {
     } catch(e){}
   });
 
-  // lokale Orders die NOCH NICHT in der Cloud sind (offline erstellt) behalten
-  var pendingLocal = local.filter(function(lo){
-    return lo.bonNr && !remoteByBon.hasOwnProperty(String(lo.bonNr)) && !lo.synced;
+  /* ═══ v529: DER ABGLEICH HAT DIE ALTEN BELEGE GELOESCHT ═══
+     Hier stand "&& !lo.synced". Die Absicht war: was schon in der Cloud
+     ist, kommt von dort zurueck. Das stimmt aber nur INNERHALB des
+     Abrufs - und der holt bewusst nur die letzten 7 Tage.
+
+     Eine Bestellung, die aelter als 7 Tage und bereits synchronisiert
+     war, stand damit in keiner der beiden Listen und wurde bei JEDEM
+     Abgleich aus dem Geraet geloescht. Die lokale Ablage war nie ein
+     Archiv, sondern ein 7-Tage-Fenster - ohne dass man es sah.
+
+     Sichtbar wurde es am 02.12.: Der Novemberbericht zeigte 1.606 EUR,
+     der Kartenanbieter hatte 3.032 EUR abgerechnet. Und in der
+     Auswertung standen "7 Tage" und "30 Tage" auf derselben Zahl, weil
+     vor dem 26.11. schlicht nichts mehr da war.
+
+     Jetzt gilt die Cloud nur noch dort als massgeblich, wo auch
+     nachgesehen wurde. Alles, was der Abruf nicht erfasst hat, BLEIBT.
+     Bewusst auch dann, wenn es in der Cloud wirklich fehlen sollte:
+     Bei einem Kassenbeleg ist ein Eintrag zuviel immer besser als einer
+     zuwenig. */
+  var nurLokal = local.filter(function(lo){
+    return lo && lo.bonNr && !remoteByBon.hasOwnProperty(String(lo.bonNr));
   });
 
   // TSE-Schutz: wenn die Cloud-Version (noch) keine TSE hat, aber lokal eine
@@ -40898,9 +41090,10 @@ function mergeRemoteOrders(remoteOrders) {
     }
   });
 
-  // Neue gemeinsame Liste = alle Cloud-Orders + lokale noch-nicht-gepushte
+  /* Neue gemeinsame Liste = alles aus dem Abruf + alles, was der Abruf
+     nicht erfasst hat (v529: frueher nur die noch nicht gepushten). */
   var mergedArr = Object.keys(remoteByBon).map(function(k){ return remoteByBon[k]; })
-    .concat(pendingLocal)
+    .concat(nurLokal)
     .sort(function(a,b){ return new Date(a.time) - new Date(b.time); });
 
   // nur schreiben wenn wirklich anders (verhindert Render-Schleife)
@@ -40911,6 +41104,10 @@ function mergeRemoteOrders(remoteOrders) {
   window.dispatchEvent(new Event('eatdesi_orders_updated'));
   return true;
 }
+/* v529: ueber window erreichbar, damit der Abgleich pruefbar bleibt -
+   ein Fehler, der hier Belege loescht, faellt sonst erst Wochen spaeter
+   im Monatsbericht auf. Genau das ist am 02.12. passiert. */
+window.mergeRemoteOrders = mergeRemoteOrders;
 
 /* ═══ v292: DIE WARTESCHLANGE WIRD WIEDER LEER ═══
    Der alte Schlussteil las die Warteschlange NEU aus dem Speicher und behielt
