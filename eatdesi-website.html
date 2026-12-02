@@ -409,6 +409,30 @@ footer .fl:hover{color:var(--akzent)}
   padding:13px 15px;border-radius:12px;margin-bottom:12px;font-size:14px;border:1px solid var(--line)}
 .vstatus.ok{background:rgba(63,174,106,.10);border-color:rgba(63,174,106,.35);color:var(--cream)}
 .vstatus.warn{background:rgba(232,120,30,.12);border-color:rgba(232,120,30,.4);color:var(--cream)}
+/* v528: Reihenfolge der Kategorien ziehen.
+   touch-action:none am Griff ist Pflicht - sonst scrollt Android die
+   Seite, statt die Zeile zu bewegen. */
+.kat-grp{margin-bottom:14px}
+.kat-grpname{font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;
+  color:var(--akzent);margin:0 0 7px 2px}
+.kat-liste{display:flex;flex-direction:column}
+.kat-zeile{display:flex;align-items:center;gap:9px;padding:9px 10px;background:var(--flaeche);
+  border:1px solid var(--line);border-radius:11px;margin-bottom:6px;
+  transition:transform .14s ease, box-shadow .14s ease}
+.kat-zeile.zieht{box-shadow:0 8px 22px rgba(22,38,63,.18);border-color:var(--akzent);
+  position:relative;z-index:5;transition:none}
+.kat-griff{flex:0 0 30px;text-align:center;font-size:19px;color:var(--paper-2);cursor:grab;
+  touch-action:none;user-select:none;-webkit-user-select:none;line-height:1}
+.kat-zeile.zieht .kat-griff{cursor:grabbing}
+.kat-name{flex:1;font-size:14px;font-weight:700;color:var(--cream);line-height:1.3}
+.kat-anz{display:block;font-size:11.5px;font-weight:400;color:var(--paper-2);margin-top:1px}
+.kat-vk{display:inline-block;font-size:11.5px;font-weight:700;color:var(--akzent);margin-top:1px}
+.kat-pfeile{display:flex;flex-direction:column;gap:3px;flex:0 0 32px}
+.kat-pfeile button{width:32px;height:21px;border:1px solid var(--line);background:none;
+  border-radius:6px;cursor:pointer;color:var(--cream);font-size:9px;line-height:1;
+  font-family:inherit;padding:0}
+.kat-pfeile button:disabled{opacity:.3;cursor:default}
+
 /* v526: Tagesablauf-Editor */
 .ta-edit{display:grid;gap:10px;margin-top:12px}
 .ta-ekarte{border:1px solid var(--line);border-radius:12px;padding:11px 12px;background:rgba(22,38,63,.02)}
@@ -1402,6 +1426,34 @@ let VERF = { cats:{}, items:{}, stand:null };
    luegt den Gast an. Darum pro Standort im Web-Admin pflegbar. */
 let TAGESABLAUF = null;   /* null = noch nichts gespeichert -> Voreinstellung greift */
 
+/* ═══ v528: REIHENFOLGE DER KATEGORIEN ═══
+   Welche Kategorie zuerst steht, entscheidet, was der Gast zuerst sieht -
+   und damit, was verkauft wird. Bisher lag die Reihenfolge fest in
+   CAT_GROUPS, gleich fuer alle drei Haeuser. In Fritzlar verkauft sich
+   anderes als in Bad Wildungen.
+   Hier steht nur eine Liste von Kategorienamen. Was darin steht, wird in
+   dieser Reihenfolge gezeigt; was fehlt, behaelt seine bisherige Stelle -
+   eine neue Kategorie aus der Kasse verschwindet also nicht, nur weil
+   sie hier noch nicht eingetragen ist. */
+let KAT_REIHE = [];
+
+/* Sortiert die Kategorien EINER Gruppe. Bewusst nur innerhalb der Gruppe:
+   die Navigation setzt Ueberschriften ("Essen", "Getraenke"), sobald die
+   Gruppe wechselt. Wuerde Bier zwischen Burger und Schnitzel rutschen,
+   stuende dort dreimal abwechselnd "Essen" und "Getraenke". */
+function katSortiert(liste){
+  if(!Array.isArray(liste) || !KAT_REIHE || !KAT_REIHE.length) return liste;
+  var idx={};
+  KAT_REIHE.forEach(function(c,i){ if(idx[c]==null) idx[c]=i; });
+  var orig={};
+  liste.forEach(function(c,i){ orig[c]=i; });
+  return liste.slice().sort(function(a,b){
+    var ia=(idx[a]!=null)?idx[a]:1e6, ib=(idx[b]!=null)?idx[b]:1e6;
+    if(ia!==ib) return ia-ib;
+    return orig[a]-orig[b];       /* Gleichstand: bisherige Reihenfolge */
+  });
+}
+
 function tagesablaufVoreinstellung(){
   /* Nur fuer Fritzlar von Haus aus an. Die anderen Standorte koennen es
      im Admin einschalten, sobald es dort auch stimmt. */
@@ -1443,7 +1495,8 @@ function aktuelleKonfig(){
            aiEnabled:AI_ENABLED, company:COMPANY, gallery:GALLERY,
            deliveryCfg:DELIVERY_CFG, restLoc:REST_LOC, services:SERVICES,
            verfuegbarkeit:VERF,
-           tagesablauf: TAGESABLAUF || tagesablaufVoreinstellung() };
+           tagesablauf: TAGESABLAUF || tagesablaufVoreinstellung(),
+           katReihe: KAT_REIHE };
 }
 
 /* Schluessel eines Artikels fuer die Verfuegbarkeit.
@@ -1514,13 +1567,13 @@ let activeCat=null; // aktuell gewählte Kategorie (nur eine sichtbar)
 function visibleCats(){
   const list=[]; const seen={};
   for(const grp of Object.keys(CAT_GROUPS)){
-    for(const cat of CAT_GROUPS[grp]){
+    for(const cat of katSortiert(CAT_GROUPS[grp])){   /* v528 */
       const all=MENU[cat]; if(!all||!all.length)continue;
       if(all.filter(webVisible).length){ list.push({grp,cat}); seen[cat]=1; }
     }
   }
   // v27d: Tochter-Kategorien, die nicht in CAT_GROUPS stehen, trotzdem anzeigen (in Menü-Reihenfolge)
-  for(const cat of Object.keys(MENU)){
+  for(const cat of katSortiert(Object.keys(MENU))){   /* v528 */
     if(seen[cat]) continue;
     const all=MENU[cat]; if(!all||!all.length) continue;
     if(all.filter(webVisible).length) list.push({grp:'Speisekarte', cat});
@@ -3242,6 +3295,7 @@ async function loadConfig(){
          sieht Fritzlar den Abschnitt sofort, ohne dass jemand erst
          etwas speichern muss. */
       if(c.tagesablauf && typeof c.tagesablauf==='object') TAGESABLAUF=c.tagesablauf;
+      if(Array.isArray(c.katReihe)) KAT_REIHE=c.katReihe;   /* v528 */
       if(c.verfuegbarkeit && typeof c.verfuegbarkeit==='object'){
         VERF = { cats: c.verfuegbarkeit.cats || {},
                  items: c.verfuegbarkeit.items || {},
@@ -4311,10 +4365,251 @@ async function taSpeichern(){
   }
 }
 
+/* ═══ v528: REIHENFOLGE ZIEHEN ═══
+   Gebaut mit Pointer-Events, NICHT mit HTML5-Drag-and-Drop: das gibt es
+   auf Android-Chrome praktisch nicht, und genau dort wird das hier
+   bedient. Zusaetzlich Pfeile hoch/runter - wer mit nassen Haenden im
+   Betrieb steht, trifft einen Knopf sicherer als eine Ziehgeste. */
+let _katZieh = null;   /* { grp, von, el, startY, offset } */
+
+/* ═══ v528: WAS VERKAUFT SICH? ═══
+   Die Auswertung sitzt im POS, die Website darf Bestellungen bisher nur
+   SCHREIBEN. Ob sie auch lesen darf, entscheidet eine Regel in Supabase,
+   die hier niemand kennt. Darum: versuchen - gelingt es, stehen die
+   Zahlen neben den Kategorien und es gibt den Knopf "Nach Verkauf
+   sortieren". Gelingt es nicht, faellt beides still weg und der Admin
+   sagt in einer Zeile, warum. Nichts bricht.
+
+   Zugeordnet wird ueber die Artikelnummer: die Bestellung speichert nr,
+   die Kategorie steht in der Speisekarte. */
+async function katVerkaufLaden(tage){
+  try{
+    if(typeof SUPA_URL==='undefined' || typeof CONFIG_KEY==='undefined') return null;
+    var seit=new Date(Date.now()-(tage||30)*864e5).toISOString();
+    var url=SUPA_URL+'/rest/v1/eatdesi_orders'
+      + '?select=items,created_at&created_at=gte.'+encodeURIComponent(seit)
+      + '&limit=2000';
+    if(typeof LOCATION_ID!=='undefined' && LOCATION_ID)
+      url+='&restaurant_id=eq.'+encodeURIComponent(LOCATION_ID);
+    var r=await fetch(url,{headers:{'apikey':SUPA_KEY,'Authorization':'Bearer '+SUPA_KEY}});
+    if(!r.ok) return null;                 /* meist 401/403: Lesen nicht erlaubt */
+    var rows=await r.json();
+    if(!Array.isArray(rows)) return null;
+
+    /* Artikelnummer -> Kategorie */
+    var nrZuKat={};
+    Object.keys(MENU||{}).forEach(function(c){
+      (MENU[c]||[]).forEach(function(it){
+        if(it && it.nr!=null && String(it.nr).trim()!=='') nrZuKat[String(it.nr).trim()]=c;
+      });
+    });
+    var zahl={};
+    Object.keys(MENU||{}).forEach(function(c){ zahl[c]=0; });
+    rows.forEach(function(o){
+      var items=o && o.items;
+      if(typeof items==='string'){ try{ items=JSON.parse(items); }catch(e){ items=null; } }
+      (Array.isArray(items)?items:[]).forEach(function(it){
+        if(!it) return;
+        var c=nrZuKat[String(it.nr||'').trim()];
+        /* Ohne Nummer ueber den Namen suchen - lieber ein Treffer mehr
+           als eine Kategorie, die faelschlich bei null steht. */
+        if(!c && it.name){
+          var nm=String(it.name).trim().toLowerCase();
+          Object.keys(MENU||{}).some(function(k){
+            return (MENU[k]||[]).some(function(m){
+              if(String(m.name||'').trim().toLowerCase()===nm){ c=k; return true; }
+              return false;
+            });
+          });
+        }
+        if(c!=null) zahl[c]=(zahl[c]||0)+(parseInt(it.qty,10)||1);
+      });
+    });
+    return { zahl: zahl, bestellungen: rows.length, tage: (tage||30) };
+  }catch(e){ return null; }
+}
+
+/* Einmal im Hintergrund holen, dann die Liste neu zeichnen. Der Admin
+   ist sofort bedienbar - die Zahlen kommen nach, wenn sie kommen. */
+async function katVerkaufAnstossen(){
+  if(window._katVerkaufVersucht) return;
+  window._katVerkaufVersucht=true;
+  var e=await katVerkaufLaden(30);
+  window._katVerkauf = e ? e.zahl : null;
+  window._katVerkaufInfo = e;
+  var h=document.getElementById('katVkHinweis');
+  if(e){ katZeichnen(); }
+  else if(h){ h.textContent='Verkaufszahlen stehen hier nicht zur Verfügung – die Auswertung liegt im Kassensystem. Reihenfolge dort ablesen und hier einstellen.'; }
+}
+
+function katGruppen(){
+  /* Nur Gruppen mit Kategorien, die es in der Karte auch gibt. */
+  var g={};
+  Object.keys(CAT_GROUPS||{}).forEach(function(grp){
+    var da=katSortiert(CAT_GROUPS[grp]).filter(function(c){
+      return (MENU[c]||[]).some(function(it){ return (it.channel||'both')!=='house'; });
+    });
+    if(da.length) g[grp]=da;
+  });
+  /* Kategorien aus der Kasse, die in keiner Gruppe stehen */
+  var rest=katSortiert(Object.keys(MENU||{})).filter(function(c){
+    var drin=false;
+    Object.keys(CAT_GROUPS||{}).forEach(function(grp){ if(CAT_GROUPS[grp].indexOf(c)>=0) drin=true; });
+    return !drin && (MENU[c]||[]).some(function(it){ return (it.channel||'both')!=='house'; });
+  });
+  if(rest.length) g['Weitere']=rest;
+  return g;
+}
+
+function katRender(){
+  var g=katGruppen();
+  var grpNamen=Object.keys(g);
+  window._katGrp=g;
+  if(!grpNamen.length) return '';
+
+  var vk=window._katVerkauf;   /* kann fehlen - dann ohne Zahlen */
+
+  var block=grpNamen.map(function(grp){
+    var liste=g[grp];
+    return '<div class="kat-grp"><div class="kat-grpname">'+verfEscape(grp)+'</div>'
+      + '<div class="kat-liste" data-grp="'+verfEscape(grp)+'">'
+      + liste.map(function(cat,i){
+          var n=(MENU[cat]||[]).filter(function(it){ return (it.channel||'both')!=='house'; }).length;
+          var z=(vk && vk[cat]!=null) ? ('<span class="kat-vk">'+vk[cat]+'× verkauft</span>') : '';
+          return '<div class="kat-zeile" data-cat="'+verfEscape(cat)+'" data-i="'+i+'">'
+            + '<span class="kat-griff" onpointerdown="katZiehStart(event,\''+verfEscape(grp).replace(/'/g,"&#39;")+'\','+i+')">⠿</span>'
+            + '<span class="kat-name">'+verfEscape(cat)+'<span class="kat-anz">'+n+' Artikel</span>'+z+'</span>'
+            + '<span class="kat-pfeile">'
+            +   '<button type="button" '+(i===0?'disabled':'')+' onclick="katSchieben(\''+verfEscape(grp).replace(/'/g,"&#39;")+'\','+i+',-1)">▲</button>'
+            +   '<button type="button" '+(i===liste.length-1?'disabled':'')+' onclick="katSchieben(\''+verfEscape(grp).replace(/'/g,"&#39;")+'\','+i+',1)">▼</button>'
+            + '</span></div>';
+        }).join('')
+      + '</div></div>';
+  }).join('');
+
+  /* Kein "↕️" in der Ueberschrift: das Zeichen wird auf vielen Androiden
+     als leerer Kasten gezeichnet statt als Pfeil. */
+  return '<div class="acard"><h3>🔢 Reihenfolge auf der Website</h3>'
+    + '<p class="hint">Was oben steht, sieht der Gast zuerst – und das verkauft sich. Zum Verschieben am Griff ⠿ ziehen oder die Pfeile nutzen. Jede Änderung wird sofort gespeichert.</p>'
+    + (vk ? '<button class="btn-ghost" onclick="katNachVerkauf()" style="margin-bottom:12px">📈 Nach Verkauf sortieren'
+            + (window._katVerkaufInfo ? ' <span style="font-weight:400;opacity:.7">('+window._katVerkaufInfo.tage+' Tage)</span>' : '')
+            + '</button>'
+          : '<p class="hint" id="katVkHinweis" style="opacity:.8">Verkaufszahlen werden geladen …</p>')
+    + '<div id="katMeld" class="vmeld"></div>'
+    + block
+    + '<p class="hint" style="margin:14px 0 0">Innerhalb von „Essen" und „Getränke" kann frei sortiert werden. Zwischen den beiden nicht – sonst stünden in der Navigation abwechselnd beide Überschriften.</p>'
+    + '</div>';
+}
+
+/* Die neue Gesamtreihenfolge aus allen Gruppen zusammensetzen. */
+function katReiheAusGruppen(g){
+  var r=[];
+  Object.keys(g).forEach(function(grp){ g[grp].forEach(function(c){ r.push(c); }); });
+  return r;
+}
+function katSchieben(grp,i,richtung){
+  var g=window._katGrp; if(!g||!g[grp]) return;
+  var l=g[grp], j=i+richtung;
+  if(j<0||j>=l.length) return;
+  var tmp=l[i]; l[i]=l[j]; l[j]=tmp;
+  katSpeichern(g);
+}
+function katNachVerkauf(){
+  var g=window._katGrp, vk=window._katVerkauf;
+  if(!g||!vk) return;
+  Object.keys(g).forEach(function(grp){
+    g[grp]=g[grp].slice().sort(function(a,b){
+      var va=vk[a]||0, vb=vk[b]||0;
+      if(va!==vb) return vb-va;                  /* meistverkauft zuerst */
+      return g[grp].indexOf(a)-g[grp].indexOf(b);
+    });
+  });
+  katSpeichern(g,'Nach Verkauf sortiert');
+}
+
+/* ── Ziehen mit dem Finger ── */
+function katZiehStart(ev,grp,i){
+  var zeile=ev.currentTarget.closest('.kat-zeile');
+  var liste=ev.currentTarget.closest('.kat-liste');
+  if(!zeile||!liste) return;
+  ev.preventDefault();
+  try{ ev.currentTarget.setPointerCapture(ev.pointerId); }catch(e){}
+  _katZieh={ grp:grp, von:i, el:zeile, liste:liste, startY:ev.clientY,
+             hoehe:zeile.offsetHeight, nach:i, griff:ev.currentTarget };
+  zeile.classList.add('zieht');
+  document.addEventListener('pointermove',katZiehBewegen,{passive:false});
+  document.addEventListener('pointerup',katZiehEnde);
+  document.addEventListener('pointercancel',katZiehEnde);
+}
+function katZiehBewegen(ev){
+  if(!_katZieh) return;
+  ev.preventDefault();
+  var dy=ev.clientY-_katZieh.startY;
+  _katZieh.el.style.transform='translateY('+dy+'px)';
+  var schritte=Math.round(dy/_katZieh.hoehe);
+  var zeilen=[].slice.call(_katZieh.liste.querySelectorAll('.kat-zeile'));
+  var ziel=Math.max(0, Math.min(zeilen.length-1, _katZieh.von+schritte));
+  if(ziel!==_katZieh.nach){
+    _katZieh.nach=ziel;
+    /* Die anderen Zeilen weichen sichtbar aus, damit man sieht, wo es
+       landet, bevor man loslaesst. */
+    zeilen.forEach(function(z,k){
+      if(z===_katZieh.el){ return; }
+      var v=0;
+      if(_katZieh.von<ziel && k>_katZieh.von && k<=ziel) v=-_katZieh.hoehe;
+      else if(_katZieh.von>ziel && k>=ziel && k<_katZieh.von) v=_katZieh.hoehe;
+      z.style.transform= v? ('translateY('+v+'px)') : '';
+    });
+  }
+}
+function katZiehEnde(){
+  document.removeEventListener('pointermove',katZiehBewegen);
+  document.removeEventListener('pointerup',katZiehEnde);
+  document.removeEventListener('pointercancel',katZiehEnde);
+  if(!_katZieh) return;
+  var z=_katZieh, g=window._katGrp;
+  _katZieh=null;
+  z.el.classList.remove('zieht');
+  if(!g||!g[z.grp] || z.nach===z.von){ katZeichnen(); return; }
+  var l=g[z.grp];
+  var raus=l.splice(z.von,1)[0];
+  l.splice(z.nach,0,raus);
+  katSpeichern(g);
+}
+
+/* Speichern und erst danach neu zeichnen. Scheitert es, wird die
+   Reihenfolge zurueckgedreht - sonst zeigt der Admin eine Reihenfolge,
+   die der Gast nicht sieht. */
+async function katSpeichern(g,text){
+  var vorher=KAT_REIHE.slice();
+  KAT_REIHE=katReiheAusGruppen(g);
+  var m=document.getElementById('katMeld');
+  if(m){ m.className='vmeld an'; m.textContent='Wird gespeichert …'; }
+  var r;
+  try{ r=await belksConfigSchreiben(aktuelleKonfig()); }
+  catch(e){ r={ok:false,grund:(e&&e.message)||'Fehler'}; }
+  if(r&&(r.ok||r.status===201||r.status===409)){
+    try{ indexMenu(); renderMenu(); renderBeliebt(); }catch(e){}
+    katZeichnen();
+    var m2=document.getElementById('katMeld');
+    if(m2){ m2.className='vmeld an gut'; m2.textContent='✓ '+(text||'Reihenfolge gespeichert');
+      setTimeout(function(){ var x=document.getElementById('katMeld'); if(x){x.className='vmeld';x.textContent='';} },2000); }
+  } else {
+    KAT_REIHE=vorher;
+    katZeichnen();
+    var m3=document.getElementById('katMeld');
+    if(m3){ m3.className='vmeld an schlecht';
+      m3.textContent='⚠️ NICHT gespeichert – die Reihenfolge wurde zurückgenommen.'; }
+    try{ belksSpeicherFehler(r,false); }catch(e){}
+  }
+}
+function katZeichnen(){ if(typeof drawMenuInfo==='function') drawMenuInfo(); }
+
 function drawMenuInfo(){
   const cats=Object.keys(MENU).length, items=Object.values(MENU).reduce((s,a)=>s+a.length,0);
   const ogCount=(OPTION_GROUPS||[]).filter(g=>g&&!g.deleted).length;
-  $('#adminBody').innerHTML=verfRender()+`<div class="acard"><h3>🍽️ Speisekarte</h3>
+  try{ katVerkaufAnstossen(); }catch(e){}   /* v528: Zahlen kommen nach */
+  $('#adminBody').innerHTML=verfRender()+katRender()+`<div class="acard"><h3>🍽️ Speisekarte</h3>
     <p class="hint">Die Speisekarte wird im <b>Kassensystem (POS)</b> gepflegt – das ist die einzige Quelle. Diese Website liest sie automatisch live aus der Cloud, damit es nie zwei verschiedene Karten gibt.</p>
     <div class="kgrid"><div class="kpi"><div class="lab">Kategorien</div><div class="val">${cats}</div></div>
     <div class="kpi"><div class="lab">Artikel</div><div class="val">${items}</div></div>
