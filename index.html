@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v530</title>
+<title>eatDeSi POS v531</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8045,7 +8045,7 @@ window.belksZahlartNormal = belksZahlartNormal;
    Die Kasse LIEST nur. Damit gibt es genau einen Schreiber und keinen
    Konflikt - und der Kellner kann nichts bonieren, was der Gast online
    schon nicht mehr sieht. */
-window.belksVerf = { cats:{}, items:{}, stand:null, geladen:false };
+window.belksVerf = { cats:{}, items:{}, kasse:{cats:{},items:{}}, stand:null, geladen:false };
 
 function belksVerfKey(cat, it){
   var s = (it && it.nr!=null && String(it.nr).trim()!=='')
@@ -8060,8 +8060,21 @@ function belksIstAus(item, cat){
     if(!v || !v.geladen || !item) return false;      /* nichts gelesen -> nichts sperren */
     var c = cat || item.cat || item._cat;
     if(!c) return false;
-    if(v.cats && v.cats[c]) return true;
-    return !!(v.items && v.items[belksVerfKey(c, item)]);
+    /* ═══ v531: NUR NOCH DIE AUSDRUECKLICHE KASSEN-SPERRE ═══
+       Bis v530 hat die Kasse dieselben Schalter gelesen wie die Website.
+       Damit war aber "Kaffee gibt es online nicht" dasselbe wie "Kaffee
+       ist aus" - und der Kellner konnte keinen Cappuccino mehr bonieren,
+       obwohl die Maschine lief.
+
+       Es sind zwei verschiedene Dinge:
+         v.cats / v.items       = auf der WEBSITE ausgeblendet
+         v.kasse.cats / .items  = zusaetzlich in der KASSE gesperrt
+       Die Kasse liest ab jetzt ausschliesslich den zweiten Teil. Wer
+       also nur die Website abschaltet, aendert am Tisch gar nichts. */
+    var k = v.kasse;
+    if(!k) return false;                 /* kein Kassen-Teil -> nichts sperren */
+    if(k.cats && k.cats[c]) return true;
+    return !!(k.items && k.items[belksVerfKey(c, item)]);
   }catch(e){ return false; }
 }
 window.belksIstAus = belksIstAus;
@@ -8082,6 +8095,9 @@ window.belksVerfLaden = async function(){
     var c = (j && j[0] && j[0].value) ? JSON.parse(j[0].value) : null;
     var v = (c && c.verfuegbarkeit && typeof c.verfuegbarkeit === 'object') ? c.verfuegbarkeit : null;
     window.belksVerf = { cats: (v && v.cats) || {}, items: (v && v.items) || {},
+                         /* v531: nur dieser Teil sperrt die Kasse. */
+                         kasse: { cats: (v && v.kasse && v.kasse.cats) || {},
+                                  items: (v && v.kasse && v.kasse.items) || {} },
                          stand: (v && v.stand) || null, geladen: true };
     try{ window.dispatchEvent(new Event('belks-verf')); }catch(e){}
     return true;
@@ -27716,7 +27732,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v530"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v531"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
