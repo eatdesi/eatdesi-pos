@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v532</title>
+<title>eatDeSi POS v533</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8149,8 +8149,427 @@ function FispayZustandBox(){
       style:{ padding:"5px 10px", borderRadius:8, border:"1px solid #c5e1a5",
               background:"#f1f8e9", color:"#33691e", fontSize:11, fontWeight:700,
               opacity: laeuft ? 0.6 : 1 } },
-      "Erneut prüfen"));
+      "Erneut prüfen"),
+    /* v533: Koppeln nur anbieten, wenn der Baustein da und noch
+       nichts gekoppelt ist. Ist schon gekoppelt, hat der Knopf
+       nichts Gutes zu bieten - er koennte nur das Zertifikat
+       unbrauchbar machen. */
+    (da && !gekoppelt && !laeuft) && /*#__PURE__*/React.createElement(FispayKoppelnBox, { fertig: pruefen }));
 }
+
+/* ───────── Koppeln: die Bedienung ─────────
+   In drei Schritten, weil der mittlere der Punkt ist, an dem man
+   noch umkehren kann: eingeben, LESEN was abgeschickt wird, dann
+   erst abschicken. */
+function FispayKoppelnBox(props){
+  var _o = React.useState(false),   offen = _o[0],   setOffen = _o[1];
+  var _s = React.useState("REG-"),  saleId = _s[0],  setSaleId = _s[1];
+  var _c = React.useState(""),      code = _c[0],    setCode = _c[1];
+  var _n = React.useState(""),      serie = _n[0],   setSerie = _n[1];
+  var _u = React.useState("test"),  umg = _u[0],     setUmg = _u[1];
+  var _v = React.useState(null),    vorschau = _v[0],setVorschau = _v[1];
+  var _l = React.useState(false),   laeuft = _l[0],  setLaeuft = _l[1];
+  var _e = React.useState(null),    ergebnis = _e[0],setErgebnis = _e[1];
+  var _f = React.useState(null),    fehler = _f[0],  setFehler = _f[1];
+
+  var feld = { width:"100%", padding:"7px 9px", borderRadius:7, border:"1px solid #c5e1a5",
+               fontSize:13, marginBottom:7, boxSizing:"border-box" };
+  var knopf = function(bg){ return { width:"100%", padding:9, borderRadius:9, border:"none",
+               background:bg, color:"#fff", fontWeight:700, fontSize:13, marginTop:4 }; };
+
+  function weiter(){
+    setFehler(null);
+    var v = window.belksKoppelnVorschau({ saleId:saleId, code:code, seriennummer:serie, umgebung:umg });
+    if(!v.ok){ setFehler(v.fehler); setVorschau(null); return; }
+    setVorschau(v);
+  }
+
+  function koppeln(){
+    setLaeuft(true); setFehler(null);
+    window.belksFispayKoppeln({ saleId:saleId, code:code, seriennummer:serie, umgebung:umg })
+      .then(function(e){ setErgebnis(e); setVorschau(null); setLaeuft(false);
+                         if(props && props.fertig) props.fertig(); })
+      ["catch"](function(e){ setFehler((e && e.message) ? e.message : String(e)); setLaeuft(false); });
+  }
+
+  if(ergebnis){
+    return /*#__PURE__*/React.createElement("div", {
+      style:{ marginTop:9, padding:"9px 10px", borderRadius:8, background:"#e8f5e9",
+              border:"1px solid #a5d6a7", fontSize:12, color:"#1b5e20", lineHeight:1.6 } },
+      /*#__PURE__*/React.createElement("div", { style:{ fontWeight:700, marginBottom:4 } }, "✅ Gekoppelt"),
+      "SaleID: " + ergebnis.saleId,
+      ergebnis.clientId ? /*#__PURE__*/React.createElement("div", null, "TSE-Kennung: " + ergebnis.clientId) : null,
+      ergebnis.tseSeriennummer ? /*#__PURE__*/React.createElement("div", null, "TSE-Nummer: " + ergebnis.tseSeriennummer) : null,
+      ergebnis.ablauf ? /*#__PURE__*/React.createElement("div", null, "Zertifikat läuft bis: " + String(ergebnis.ablauf).slice(0,10)) : null);
+  }
+
+  if(!offen){
+    return /*#__PURE__*/React.createElement("button", {
+      onClick: function(){ setOffen(true); },
+      style:{ padding:"5px 10px", borderRadius:8, border:"1px solid #c5e1a5", marginLeft:7,
+              background:"#f1f8e9", color:"#33691e", fontSize:11, fontWeight:700 } },
+      "Koppeln …");
+  }
+
+  return /*#__PURE__*/React.createElement("div", { style:{ marginTop:9 } },
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:11, color:"#5d4037", background:"#fff8e1", border:"1px solid #ffe082",
+              borderRadius:7, padding:"7px 9px", marginBottom:8, lineHeight:1.5 } },
+      "Die Seriennummer bindet beim ersten Koppeln unveränderlich — sie steht später in "
+      + "DSFinV-K und in der Kassenmeldung. Und jedes Koppeln macht ein früheres Zertifikat "
+      + "ungültig. Also kein zweites Tablet unter derselben SaleID."),
+
+    /*#__PURE__*/React.createElement("input", { value:saleId, placeholder:"SaleID aus der E-Mail, z. B. REG-00000030",
+      onChange:function(ev){ setSaleId(ev.target.value.toUpperCase()); }, style:feld }),
+    /*#__PURE__*/React.createElement("input", { value:code, placeholder:"Pairing-Code, 12 Zeichen",
+      onChange:function(ev){ setCode(ev.target.value.toUpperCase()); }, style:feld }),
+    /*#__PURE__*/React.createElement("input", { value:serie, placeholder:"Seriennummer, z. B. test-cafe-01",
+      onChange:function(ev){ setSerie(ev.target.value); }, style:feld }),
+
+    /*#__PURE__*/React.createElement("div", { style:{ display:"flex", gap:7, marginBottom:7 } },
+      ["test","produktion"].map(function(w){
+        return /*#__PURE__*/React.createElement("button", { key:w, onClick:function(){ setUmg(w); setVorschau(null); },
+          style:{ flex:1, padding:7, borderRadius:7, fontSize:12, fontWeight:700,
+                  border: umg===w ? "none" : "1px solid #c5e1a5",
+                  background: umg===w ? (w==="test" ? "#2e7d32" : "#c62828") : "#fff",
+                  color: umg===w ? "#fff" : "#33691e" } },
+          w==="test" ? "Testumgebung" : "Produktion");
+      })),
+
+    fehler && /*#__PURE__*/React.createElement("div", {
+      style:{ background:"#ffebee", border:"1px solid #ef9a9a", borderRadius:7, padding:"7px 9px",
+              fontSize:12, color:"#b71c1c", lineHeight:1.5, marginBottom:7 } }, fehler),
+
+    vorschau
+      ? /*#__PURE__*/React.createElement("div", null,
+          /*#__PURE__*/React.createElement("div", {
+            style:{ background:"#fff", border:"1px solid #c5e1a5", borderRadius:7, padding:"8px 10px",
+                    fontSize:12, color:"#33691e", lineHeight:1.7, marginBottom:4 } },
+            /*#__PURE__*/React.createElement("div", { style:{ fontWeight:700, marginBottom:3 } },
+              "Das wird abgeschickt:"),
+            vorschau.zeilen.map(function(z, i){
+              return /*#__PURE__*/React.createElement("div", { key:i },
+                /*#__PURE__*/React.createElement("b", null, z[0] + ": "), z[1]);
+            })),
+          /*#__PURE__*/React.createElement("button", { onClick:koppeln, disabled:laeuft,
+            style:knopf(umg==="produktion" ? "#c62828" : "#2e7d32") },
+            laeuft ? "Wird gekoppelt …" : "Jetzt koppeln"),
+          /*#__PURE__*/React.createElement("button", { onClick:function(){ setVorschau(null); }, disabled:laeuft,
+            style:{ width:"100%", padding:8, borderRadius:9, marginTop:5, fontSize:12,
+                    border:"1px solid #c5e1a5", background:"#fff", color:"#33691e", fontWeight:700 } },
+            "Zurück ändern"))
+      : /*#__PURE__*/React.createElement("button", { onClick:weiter, style:knopf("#558b2f") },
+          "Eingaben prüfen"));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   v533: KOPPELN
+   ═══════════════════════════════════════════════════════════════════
+   Der Schritt, bei dem ein Fehler teuer wird. Drei Dinge sind nicht
+   zurueckzunehmen:
+
+     - Die Seriennummer bindet beim ERSTEN Pairing unveraenderlich.
+       Sie ist zugleich die TSE-ClientID und erscheint spaeter in
+       DSFinV-K und in der Kassenmeldung nach 146a Abs. 4 AO.
+     - Jedes neue Pairing macht das vorherige Zertifikat ungueltig.
+       Ein zweites Tablet unter derselben SaleID zu koppeln legt also
+       das erste still.
+     - Ein neuer Schluessel macht ein vorhandenes Zertifikat
+       unbrauchbar.
+
+   Deshalb fragt dieser Teil zweimal, zeigt vorher genau, was
+   abgeschickt wird, und weigert sich, einen vorhandenen Schluessel
+   stillschweigend zu ersetzen.
+
+   Der Weg ist (messages/terminal/pairing):
+     1. Schluessel IM GERAET erzeugen       -> oeffentlicher Teil
+     2. Zertifikatsantrag hier bauen,
+        IM GERAET signieren lassen          -> PEM
+     3. PairingRequest senden, OHNE
+        Client-Zertifikat - es gibt ja noch keines
+     4. Antwort: PEM-Kette aus zwei Zertifikaten -> ins Geraet
+
+   Der Antrag ist PEM, nicht base64-DER, und die Antwort bringt eine
+   PEM-Kette, keine einzelnen Zertifikate. Beides stand nicht in der
+   alten PDF-Fassung und haette hier sonst nicht gepasst. */
+
+/* ───────── DER: Typ, Laenge, Inhalt ─────────
+   Die Laenge ist die Stelle, an der man sich vertut: bis 127 Bytes
+   ein einzelnes Byte, darueber ein Byte mit gesetztem hoechsten Bit,
+   das sagt, wie viele Laengenbytes folgen. */
+function belksDerLaenge(n){
+  if(n < 0x80) return new Uint8Array([n]);
+  var bytes = [], r = n;
+  while(r > 0){ bytes.unshift(r & 0xff); r >>>= 8; }
+  return new Uint8Array([0x80 | bytes.length].concat(bytes));
+}
+function belksTlv(typ, inhalt){
+  var l = belksDerLaenge(inhalt.length);
+  var out = new Uint8Array(1 + l.length + inhalt.length);
+  out[0] = typ; out.set(l, 1); out.set(inhalt, 1 + l.length);
+  return out;
+}
+function belksVerketten(){
+  var teile = Array.prototype.slice.call(arguments), gesamt = 0, i, p = 0, out;
+  for(i = 0; i < teile.length; i++) gesamt += teile[i].length;
+  out = new Uint8Array(gesamt);
+  for(i = 0; i < teile.length; i++){ out.set(teile[i], p); p += teile[i].length; }
+  return out;
+}
+var BELKS_SEQ = 0x30, BELKS_SET = 0x31, BELKS_INT = 0x02,
+    BELKS_BITSTR = 0x03, BELKS_OID = 0x06, BELKS_UTF8 = 0x0c, BELKS_CTX0 = 0xa0;
+function belksSeq(){ return belksTlv(BELKS_SEQ, belksVerketten.apply(null, arguments)); }
+function belksSet(){ return belksTlv(BELKS_SET, belksVerketten.apply(null, arguments)); }
+
+/* Feste Werte, direkt hingeschrieben statt zur Laufzeit aus
+   "1.2.840..." gerechnet - weniger Code, der schiefgehen kann. */
+var BELKS_OID_ECDSA_SHA256 = belksTlv(BELKS_OID, new Uint8Array([0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x02]));
+var BELKS_OID_CN           = belksTlv(BELKS_OID, new Uint8Array([0x55,0x04,0x03]));
+
+function belksPem(beschriftung, der){
+  var b64 = belksNachB64(der);
+  var zeilen = b64.match(/.{1,64}/g) || [];
+  return "-----BEGIN " + beschriftung + "-----\n" + zeilen.join("\n")
+       + "\n-----END " + beschriftung + "-----\n";
+}
+
+/* ───────── Der Zertifikatsantrag ─────────
+   RFC 2986. Subject: NUR Common Name, und der ist die SaleID aus dem
+   Nachrichtenkopf - "with no other subject attribute" sagt die Doku
+   ausdruecklich. Kein Land, keine Organisation.
+
+   Der signierte Teil wird getrennt gebaut, weil der Schluessel im
+   Geraet liegt und nur eine Signatur zurueckgibt. */
+function belksCsrInfo(saleId, spki){
+  if(!saleId || !String(saleId).trim()) throw new Error("SaleID fehlt — sie ist der Common Name des Antrags");
+  if(!spki || spki.length < 32) throw new Error("Der oeffentliche Schluessel fehlt oder ist zu kurz");
+  var version   = belksTlv(BELKS_INT, new Uint8Array([0x00]));
+  var cnWert    = belksTlv(BELKS_UTF8, new TextEncoder().encode(saleId));
+  var subject   = belksSeq(belksSet(belksSeq(BELKS_OID_CN, cnWert)));
+  var attribute = belksTlv(BELKS_CTX0, new Uint8Array(0));   /* leer, aber vorhanden */
+  return belksSeq(version, subject, spki, attribute);
+}
+
+/* Zwei Signaturformen kommen vor, und sie zu verwechseln ergibt
+   einen Antrag, den FISPAY abweist:
+     64 Byte  rohes r||s  (so liefert es WebCrypto)
+     sonst    DER SEQUENCE { INTEGER r, INTEGER s }  (so das Geraet)
+   Also wird geprueft, nicht geraten. */
+function belksPositiveInt(roh){
+  var i = 0;
+  while(i < roh.length - 1 && roh[i] === 0x00) i++;
+  var wert = roh.subarray(i);
+  if(wert[0] & 0x80) wert = belksVerketten(new Uint8Array([0x00]), wert);
+  return belksTlv(BELKS_INT, wert);
+}
+function belksCsrZusammensetzen(info, signatur){
+  var sigDer;
+  if(signatur.length === 64){
+    sigDer = belksSeq(belksPositiveInt(signatur.subarray(0,32)),
+                      belksPositiveInt(signatur.subarray(32,64)));
+  } else {
+    if(signatur[0] !== 0x30){
+      throw new Error("Signatur ist weder 64 Byte roh noch eine DER-SEQUENCE (erstes Byte 0x"
+        + signatur[0].toString(16) + ", Länge " + signatur.length + ")");
+    }
+    sigDer = signatur;
+  }
+  var bits = belksTlv(BELKS_BITSTR, belksVerketten(new Uint8Array([0x00]), sigDer));
+  var csr  = belksSeq(info, belksSeq(BELKS_OID_ECDSA_SHA256), bits);
+  var text = belksPem("CERTIFICATE REQUEST", csr);
+  if(text.length > 16384) throw new Error("Der Antrag ist länger als 16384 Zeichen");
+  return text;
+}
+
+/* ───────── Pruefungen vor dem Absenden ─────────
+   Lieber hier scheitern als einen Pairing-Code verbrauchen. Fuer
+   jedes Pairing braucht es einen neuen Code. */
+function belksCodeNormal(roh){
+  return String(roh == null ? "" : roh).replace(/[\s\-]/g, "").toUpperCase();
+}
+function belksCodePruefen(roh){
+  var c = belksCodeNormal(roh);
+  if(c.length !== 12) return "Der Pairing-Code hat " + c.length + " Zeichen, nötig sind 12.";
+  /* A-Z ohne I und O, dazu 2-9. Kein 0, kein 1 - die werden mit O
+     und I verwechselt, deshalb sind sie im Zeichenvorrat nicht drin. */
+  if(!/^[A-HJ-NP-Z2-9]{12}$/.test(c)){
+    return "Der Pairing-Code enthält ein Zeichen, das es dort nicht gibt. "
+         + "Erlaubt sind Buchstaben außer I und O sowie Ziffern von 2 bis 9.";
+  }
+  return null;
+}
+function belksSeriennummerPruefen(roh){
+  var s = String(roh == null ? "" : roh).trim();
+  if(!s) return "Die Seriennummer fehlt.";
+  if(s.length > 30) return "Die Seriennummer ist länger als 30 Zeichen.";
+  if(!/^[A-Za-z0-9.\-]+$/.test(s)){
+    return "In der Seriennummer sind nur Buchstaben, Ziffern, Punkt und Bindestrich erlaubt.";
+  }
+  return null;
+}
+function belksSaleIdPruefen(roh){
+  var s = String(roh == null ? "" : roh).trim();
+  if(!s) return "Die SaleID fehlt.";
+  if(s.length > 35) return "Die SaleID ist länger als 35 Zeichen.";
+  if(!/^[A-Z0-9]+(-[A-Z0-9]+)*$/.test(s)){
+    return "Die SaleID besteht aus Großbuchstaben und Ziffern, Gruppen durch einzelne Bindestriche getrennt.";
+  }
+  return null;
+}
+
+/* ───────── Die PEM-Kette zerlegen ─────────
+   Die Antwort bringt ZWEI Zertifikate in einer PEM-Zeichenkette:
+   zuerst das eigene, dann das der ausstellenden Stelle. Die Wurzel
+   ist nicht dabei. Das Geraet will sie einzeln als Bytes. */
+function belksKetteAusPem(pemText){
+  var treffer = String(pemText || "").match(
+    /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) || [];
+  if(!treffer.length) throw new Error("Die Antwort enthält kein Zertifikat.");
+  return treffer.map(function(block){
+    var b64 = block.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+    return belksAusB64(b64);
+  });
+}
+
+/* ───────── Der Kopf einer Nachricht ─────────
+   ENV: die Werte in der Abfragezeile muessen GENAU die des Kopfes
+   sein. Deshalb wird die Zeile aus dem Kopf gebaut und nicht daneben
+   noch einmal zusammengesetzt. Beim Pairing bleibt POIID in beiden
+   weg. */
+function belksServiceId(){
+  var z = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", s = "", i;
+  for(i = 0; i < 10; i++) s += z.charAt(Math.floor(Math.random() * z.length));
+  return s;
+}
+function belksKopf(kategorie, saleId, serviceId){
+  return { ProtocolVersion:"3.1", MessageClass:"Service", MessageCategory:kategorie,
+           MessageType:"Request", ServiceID:serviceId, SaleID:saleId };
+}
+function belksAbfrage(kopf){
+  var e = encodeURIComponent;
+  var teile = ["Class=" + e(kopf.MessageClass),
+               "Category=" + e(kopf.MessageCategory),
+               "SaleID=" + e(kopf.SaleID)];
+  if(kopf.POIID && kopf.MessageCategory !== "Pairing") teile.push("POIID=" + e(kopf.POIID));
+  return teile.join("&");
+}
+
+/* Was die Kasse ueber sich selbst meldet. Feste Werte - sie
+   beschreiben das Produkt, nicht den Standort. */
+function belksSaleSystemDaten(seriennummer){
+  var fassung = "v532";
+  try { fassung = (document.title.match(/v\d+/) || ["v532"])[0]; } catch(e){}
+  return {
+    SerialNumber: String(seriennummer).trim(),
+    Brand: "Belks Direktvertrieb GmbH",
+    Model: "Belks AI POS",
+    SaleSoftware: {
+      ProviderIdentification: "Belks Direktvertrieb GmbH",
+      ApplicationName: "Belks AI POS",
+      SoftwareVersion: fassung
+    }
+  };
+}
+
+/* ───────── Vorschau: was genau abgeschickt wird ─────────
+   Vor einem Schritt, der nicht zurueckzunehmen ist, soll man lesen
+   koennen, was gleich passiert - und zwar in Worten, nicht als
+   JSON-Block. */
+window.belksKoppelnVorschau = function(o){
+  var fehler = belksSaleIdPruefen(o.saleId) || belksCodePruefen(o.code)
+            || belksSeriennummerPruefen(o.seriennummer);
+  if(fehler) return { ok:false, fehler:fehler };
+  var umg = (o.umgebung === "produktion") ? "Produktion (echtes Geld)" : "Testumgebung";
+  return {
+    ok: true,
+    zeilen: [
+      ["Umgebung", umg],
+      ["SaleID", String(o.saleId).trim()],
+      ["Seriennummer", String(o.seriennummer).trim() + " — bindet unveränderlich"],
+      ["Pairing-Code", belksCodeNormal(o.code)],
+      ["Kasse", "Belks AI POS, Belks Direktvertrieb GmbH"]
+    ]
+  };
+};
+
+/* ───────── Koppeln ───────── */
+window.belksFispayKoppeln = async function(o){
+  var b = belksFispayBaustein();
+  if(!b) throw new Error("Der FISPAY-Baustein ist in dieser App nicht vorhanden.");
+
+  var fehler = belksSaleIdPruefen(o.saleId) || belksCodePruefen(o.code)
+            || belksSeriennummerPruefen(o.seriennummer);
+  if(fehler) throw new Error(fehler);
+
+  var saleId = String(o.saleId).trim();
+  var umgebung = (o.umgebung === "produktion") ? "produktion" : "test";
+
+  /* Ein vorhandener Schluessel wird nicht stillschweigend ersetzt:
+     der neue macht das vorhandene Zertifikat unbrauchbar. */
+  var vorher = await b.zustand();
+  if(vorher.schluesselVorhanden && !o.ersetzen){
+    throw new Error("Auf diesem Gerät liegt bereits ein Kassenschlüssel"
+      + (vorher.zertifikatCn ? " für " + vorher.zertifikatCn : "")
+      + ". Ein neuer macht das Zertifikat unbrauchbar. Nur mit ausdrücklichem Ersetzen.");
+  }
+
+  /* 1. Schluessel im Geraet */
+  var erz = await b.erzeugen({ ersetzen: !!o.ersetzen });
+  var spki = belksAusB64(erz.spki);
+
+  /* 2. Antrag hier bauen, im Geraet signieren */
+  var info = belksCsrInfo(saleId, spki);
+  var sig  = await b.signieren({ daten: belksNachB64(info) });
+  var csr  = belksCsrZusammensetzen(info, belksAusB64(sig.signatur));
+
+  /* 3. Senden, ohne Client-Zertifikat */
+  var serviceId = belksServiceId();
+  var kopf = belksKopf("Pairing", saleId, serviceId);
+  var nachricht = { SaleToPOIRequest: {} };
+  nachricht.SaleToPOIRequest.MessageHeader = kopf;
+  nachricht.SaleToPOIRequest.PairingRequest = {
+    Action: "Pair",
+    PairingCode: belksCodeNormal(o.code),
+    SaleSystem: belksSaleSystemDaten(o.seriennummer),
+    CertificateRequest: csr
+  };
+
+  var bytes = new TextEncoder().encode(JSON.stringify(nachricht));
+  var ant = await b.senden({
+    umgebung: umgebung, saleId: saleId, abfrage: belksAbfrage(kopf),
+    koerper: belksNachB64(bytes), zeitlimitMs: 60000, ohneZertifikat: true
+  });
+
+  if(ant.status !== 200){
+    throw new Error("FISPAY hat mit " + (ant.status || "keiner Antwort") + " geantwortet"
+      + (ant.fehler ? " (" + ant.fehler + ")" : "") + ". Der Pairing-Code ist dabei verbraucht — "
+      + "für einen neuen Versuch einen neuen Code anfordern.");
+  }
+
+  var roh = JSON.parse(new TextDecoder().decode(belksAusB64(ant.koerper)));
+  var pr = roh && roh.SaleToPOIResponse && roh.SaleToPOIResponse.PairingResponse;
+  if(!pr) throw new Error("Die Antwort enthält keine PairingResponse.");
+
+  if(!pr.Response || pr.Response.Result !== "Success"){
+    throw new Error("FISPAY hat das Koppeln abgelehnt: "
+      + ((pr.Response && pr.Response.ErrorCondition) || "ohne Angabe")
+      + ((pr.Response && pr.Response.AdditionalResponse) ? " — " + pr.Response.AdditionalResponse : "")
+      + ". Für einen neuen Versuch einen neuen Pairing-Code anfordern.");
+  }
+
+  /* 4. Kette ins Geraet */
+  var kette = belksKetteAusPem(pr.Certificate);
+  await b.ketteSetzen({ kette: kette.map(belksNachB64) });
+
+  return {
+    saleId: pr.SaleID || saleId,
+    zertifikate: kette.length,
+    ablauf: pr.CertificateExpiry || null,
+    clientId: (pr.Fiscal && pr.Fiscal.ClientID) || null,
+    tseSeriennummer: (pr.Fiscal && pr.Fiscal.TSESerialNumber) || null,
+    tseZertifizierung: (pr.Fiscal && pr.Fiscal.TSECertificationID) || null
+  };
+};
 
 /* ═══ v525: "HEUTE AUS" — GELESEN, NIE GESCHRIEBEN ═══
    Geschaltet wird die Verfuegbarkeit im Website-Admin. Sie liegt in der
@@ -27853,7 +28272,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v532"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v533"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
