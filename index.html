@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v531</title>
+<title>eatDeSi POS v532</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8037,6 +8037,121 @@ function belksZahlartNormal(v){
 }
 window.belksZahlartNormal = belksZahlartNormal;
 
+/* ═══════════════════════════════════════════════════════════════════
+   v532: DIE BRUECKE ZUM FISPAY-BAUSTEIN
+   ═══════════════════════════════════════════════════════════════════
+   Ab hier kann die Kasse mit dem Baustein im APK reden. Warum es den
+   ueberhaupt gibt: FISPAY verlangt bei jedem Verbindungsaufbau ein
+   Client-Zertifikat, dessen privater Schluessel nach CONN-27 den
+   Schluesselspeicher des Geraets nicht verlassen darf - und fetch()
+   in einem WebView kann kein Client-Zertifikat vorlegen. Android
+   kann es, nur nicht aus JavaScript.
+
+   Was hier steht, ist bewusst wenig: finden, fragen, umrechnen. Jede
+   Entscheidung - wann wiederholt wird, was ein Fehler bedeutet, wann
+   ein Vorgang erledigt ist - bleibt im geprueften TypeScript-Teil und
+   kommt spaeter dazu. Dieser Schritt soll nur eines koennen: zeigen,
+   ob der Baustein da ist und wie gut der Schluessel geschuetzt ist.
+
+   Fehlt der Baustein, sagt das hier einen Satz, den man einem
+   Menschen zeigen kann - nicht "undefined is not a function". */
+
+function belksFispayBaustein(){
+  try {
+    var c = window.Capacitor;
+    return (c && c.Plugins && c.Plugins.BelksFispay) ? c.Plugins.BelksFispay : null;
+  } catch(e){ return null; }
+}
+window.belksFispayBaustein = belksFispayBaustein;
+
+/* Bytes <-> Base64. btoa arbeitet zeichenweise, deshalb der Umweg -
+   mit Begrenzung, weil ein Aufruf mit 200.000 Argumenten den Stapel
+   sprengt. */
+function belksNachB64(bytes){
+  var s = '', schritt = 8192, i, teil, k;
+  for(i = 0; i < bytes.length; i += schritt){
+    teil = bytes.subarray(i, i + schritt);
+    for(k = 0; k < teil.length; k++) s += String.fromCharCode(teil[k]);
+  }
+  return btoa(s);
+}
+function belksAusB64(text){
+  var bin = atob(text || ''), b = new Uint8Array(bin.length), i;
+  for(i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+  return b;
+}
+window.belksNachB64 = belksNachB64;
+window.belksAusB64  = belksAusB64;
+
+/* Ein Satz ueber den Zustand des Hauptgeraets. Der Standort haengt an
+   diesem einen Geraet, also muss man ihm ansehen koennen, ob es
+   einsatzfaehig ist - vor dem Mittagsgeschaeft und nicht waehrend. */
+window.belksFispayZustand = async function(){
+  var b = belksFispayBaustein();
+  if(!b){
+    return "Kein FISPAY-Baustein in dieser App. Die Fiskalisierung braucht die Android-App "
+         + "mit dem eingebauten Baustein — im Browser geht sie nicht.";
+  }
+  var z = await b.zustand();
+  if(!z.schluesselVorhanden){
+    return "Baustein vorhanden, noch nicht gekoppelt. Nächster Schritt: Pairing-Code im FISPAY-Portal anfordern.";
+  }
+  if(!z.ketteVorhanden){
+    return "Schlüssel liegt vor, aber das Pairing ist nicht abgeschlossen — es fehlt die Zertifikatskette.";
+  }
+  var schutz = z.strongBox ? "im Sicherheitschip (StrongBox)"
+             : z.hardwareGeschuetzt ? "in der geschützten Hardware"
+             : "NUR IN SOFTWARE — das erfüllt CONN-27 nicht, bitte den Chef informieren";
+  var text = "Gekoppelt als " + (z.zertifikatCn || "unbekannt") + ", Schlüssel " + schutz + ".";
+  if(z.ablaufMs){
+    var tage = Math.floor((z.ablaufMs - Date.now()) / 86400000);
+    if(tage < 0)       text += " Das Zertifikat ist seit " + (-tage) + " Tagen abgelaufen.";
+    else if(tage <= 30) text += " Das Zertifikat läuft in " + tage + " Tagen ab.";
+  }
+  if(z.hinweis) text += " Hinweis: " + z.hinweis;
+  return text;
+};
+
+/* Die Anzeige dazu. Eigene kleine Komponente mit eigenem Zustand,
+   damit die umgebende Ansicht unveraendert bleibt. */
+function FispayZustandBox(){
+  var _s = React.useState(null), zustand = _s[0], setZustand = _s[1];
+  var _l = React.useState(false), laeuft = _l[0], setLaeuft = _l[1];
+
+  var pruefen = React.useCallback(function(){
+    setLaeuft(true);
+    window.belksFispayZustand().then(function(t){
+      setZustand(t); setLaeuft(false);
+    })["catch"](function(e){
+      setZustand("Konnte nicht geprüft werden: " + ((e && e.message) ? e.message : String(e)));
+      setLaeuft(false);
+    });
+  }, []);
+
+  React.useEffect(function(){ pruefen(); }, [pruefen]);
+
+  var da = !!belksFispayBaustein();
+  var gekoppelt = !!(zustand && zustand.indexOf("Gekoppelt als") === 0);
+  var warnung = !!(zustand && zustand.indexOf("NUR IN SOFTWARE") >= 0);
+  var farbe = warnung ? "#b71c1c" : (gekoppelt ? "#1b5e20" : (da ? "#e65100" : "#616161"));
+
+  return /*#__PURE__*/React.createElement("div", {
+    style:{ background:"#fff", border:"1px solid " + (warnung ? "#ef9a9a" : "#c5e1a5"),
+            borderRadius:9, padding:"9px 10px", marginBottom:10 } },
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:12, fontWeight:700, color:"#33691e", marginBottom:4 } },
+      "🔐 TSE-Baustein (FISPAY)"),
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:12, color:farbe, lineHeight:1.5, marginBottom:6 } },
+      laeuft ? "Wird geprüft …" : (zustand || "")),
+    /*#__PURE__*/React.createElement("button", {
+      onClick: pruefen, disabled: laeuft,
+      style:{ padding:"5px 10px", borderRadius:8, border:"1px solid #c5e1a5",
+              background:"#f1f8e9", color:"#33691e", fontSize:11, fontWeight:700,
+              opacity: laeuft ? 0.6 : 1 } },
+      "Erneut prüfen"));
+}
+
 /* ═══ v525: "HEUTE AUS" — GELESEN, NIE GESCHRIEBEN ═══
    Geschaltet wird die Verfuegbarkeit im Website-Admin. Sie liegt in der
    Website-Konfiguration (<standort>_websiteconfig), nicht in der
@@ -15510,6 +15625,12 @@ function BackupView({ data, onRestore }) {
         onClick: sichGeraetUmschalten,
         style:{ width:"100%", padding:10, borderRadius:10, border:"none", background: istDiesesGeraet ? "#9e9e9e" : "#2e7d32", color:"#fff", fontWeight:700, fontSize:13, marginBottom:10 } },
         istDiesesGeraet ? "Dieses Ger\u00E4t nicht mehr als Hauptger\u00E4t" : "Dieses Ger\u00E4t als Hauptger\u00E4t festlegen"),
+      /* v532: Der Zustand des FISPAY-Bausteins gehoert genau hierher.
+         Der Schluessel liegt auf dem Hauptgeraet, also steht die
+         Auskunft darueber neben dem Schalter, der das Hauptgeraet
+         bestimmt - und nicht in einer eigenen Ecke, die niemand
+         aufsucht. */
+      /*#__PURE__*/React.createElement(FispayZustandBox, null),
       /* \u2550\u2550\u2550 v515: DIE ZWEITE ROLLE, ABSCHALTBAR \u2550\u2550\u2550
          Normalerweise ist das Hauptgeraet auch die Kasse. Der Schalter
          ist trotzdem da, weil ein Betrieb die beiden Aufgaben spaeter
@@ -27732,7 +27853,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v531"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v532"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
