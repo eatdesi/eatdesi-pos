@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v536</title>
+<title>eatDeSi POS v537</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8756,6 +8756,14 @@ window.belksFispayLogin = async function(o){
                       ? lr.Pairing.CertificateDaysLeft : null,
     erneuerungFaellig: !!(lr.Pairing && lr.Pairing.RenewalDue),
     terminals: Array.isArray(lr.Terminals) ? lr.Terminals : [],
+    /* v537: WELCHE Felder im Fiskalblock standen, nicht nur die, die
+       wir erwartet haben. Beim ersten echten Login fehlten die
+       Steuerschluessel, obwohl das Profil aktiv war - und mit den
+       gelesenen Werten allein laesst sich nicht unterscheiden, ob
+       FISPAY keine geschickt hat oder ob wir an der falschen Stelle
+       nachsehen. Die Feldnamen sind oeffentlich und verraten nichts;
+       sie stehen so auch in der Doku. */
+    fiskalFelder: Object.keys(f),
     /* Hier steht unter anderem der Hinweis, wenn unsere Uhr mehr als
        eine Minute abweicht. Das nicht zu zeigen hiesse, einen
        bekannten Fehler zu verschweigen. */
@@ -8786,6 +8794,16 @@ window.belksFiskalTexte = function(f){
     t.push("Steuerschlüssel: " + f.steuerschluessel.map(function(s){
       return s.TaxKey + " = " + s.Rate + "%";
     }).join(", ") + ".");
+  } else if(f.profilAktiv){
+    /* v537: Schweigen waere hier falsch. Die Doku sagt, mit aktivem
+       Fiskalprofil kommen die Steuerschluessel mit; fehlen sie
+       trotzdem, stimmt etwas nicht - entweder bei FISPAY oder bei
+       uns. Dann sollen wenigstens die Feldnamen dastehen, sonst
+       sucht man im Dunkeln. */
+    t.push("KEINE Steuerschlüssel mitgeschickt, obwohl das Profil aktiv ist."
+         + (f.fiskalFelder && f.fiskalFelder.length
+            ? " Im Fiskalblock standen: " + f.fiskalFelder.join(", ") + "."
+            : " Der Fiskalblock war leer."));
   }
   if(f.artikelGrenze) t.push("Höchstens " + f.artikelGrenze + " Artikel je Beleg"
     + (f.offeneBelegeGrenze !== null ? ", höchstens " + f.offeneBelegeGrenze + " offene Belege" : "") + ".");
@@ -28695,7 +28713,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v536"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v537"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
