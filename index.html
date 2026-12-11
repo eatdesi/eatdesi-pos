@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v533</title>
+<title>eatDeSi POS v534</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8118,10 +8118,17 @@ function FispayZustandBox(){
   var _s = React.useState(null), zustand = _s[0], setZustand = _s[1];
   var _l = React.useState(false), laeuft = _l[0], setLaeuft = _l[1];
 
+  var _r = React.useState(null), roh = _r[0], setRoh = _r[1];
+
   var pruefen = React.useCallback(function(){
     setLaeuft(true);
     window.belksFispayZustand().then(function(t){
       setZustand(t); setLaeuft(false);
+      /* v534: den Rohbefund mitnehmen - daraus kommt die SaleID
+         fuer den Login, und zwar aus dem Zertifikat selbst und
+         nicht aus einem zweiten Eingabefeld, das abweichen koennte. */
+      var b = belksFispayBaustein();
+      if(b) b.zustand().then(setRoh)["catch"](function(){ setRoh(null); });
     })["catch"](function(e){
       setZustand("Konnte nicht geprüft werden: " + ((e && e.message) ? e.message : String(e)));
       setLaeuft(false);
@@ -8154,8 +8161,23 @@ function FispayZustandBox(){
        nichts gekoppelt ist. Ist schon gekoppelt, hat der Knopf
        nichts Gutes zu bieten - er koennte nur das Zertifikat
        unbrauchbar machen. */
-    (da && !gekoppelt && !laeuft) && /*#__PURE__*/React.createElement(FispayKoppelnBox, { fertig: pruefen }));
+    (da && !gekoppelt && !laeuft) && /*#__PURE__*/React.createElement(FispayKoppelnBox, { fertig: pruefen }),
+    /* v534: angemeldet wird erst, wenn gekoppelt ist. Die SaleID
+       kommt aus dem Common Name des Zertifikats. */
+    (gekoppelt && roh && roh.zertifikatCn) && /*#__PURE__*/React.createElement(FispayLoginBox, {
+      saleId: belksCnZuSaleId(roh.zertifikatCn), bediener: (props && props.bediener) || "" }));
 }
+
+/* Der Common Name kommt als "CN=REG-00000030" zurueck, je nach
+   Android auch mit weiteren Teilen dahinter. Uns interessiert nur
+   der CN selbst - und er ist die einzige richtige Quelle fuer die
+   SaleID, weil er IM ZERTIFIKAT steht. */
+function belksCnZuSaleId(cn){
+  var s = String(cn || "");
+  var m = s.match(/CN=([^,]+)/i);
+  return (m ? m[1] : s).trim();
+}
+window.belksCnZuSaleId = belksCnZuSaleId;
 
 /* ───────── Koppeln: die Bedienung ─────────
    In drei Schritten, weil der mittlere der Punkt ist, an dem man
@@ -8456,18 +8478,34 @@ function belksAbfrage(kopf){
 
 /* Was die Kasse ueber sich selbst meldet. Feste Werte - sie
    beschreiben das Produkt, nicht den Standort. */
+/* ACHTUNG, hier stand die Fassungsnummer der Kasse (v532, v533 ...),
+   und das waere ein teurer Fehler gewesen:
+
+   Eine Aenderung der SoftwareVersion KANN bei FISPAY einen
+   Tagesabschluss ausloesen. Die Kasse bekommt mehrmals am Tag eine
+   neue Datei - damit haette jeder Upload mitten im Mittagsgeschaeft
+   einen Abschluss erzwingen und den Tag in zwei Z-Berichte zerlegen
+   koennen.
+
+   Deshalb eine EIGENE Nummer, die nur bewusst und zu geschlossener
+   Kasse geaendert wird. Sie beschreibt den Stand der
+   FISPAY-Anbindung, nicht den der Kasse. */
+var BELKS_FISPAY_SW = "1.0";
+
+function belksSaleSoftware(){
+  return {
+    ProviderIdentification: "Belks Direktvertrieb GmbH",
+    ApplicationName: "Belks AI POS",
+    SoftwareVersion: BELKS_FISPAY_SW
+  };
+}
+
 function belksSaleSystemDaten(seriennummer){
-  var fassung = "v532";
-  try { fassung = (document.title.match(/v\d+/) || ["v532"])[0]; } catch(e){}
   return {
     SerialNumber: String(seriennummer).trim(),
     Brand: "Belks Direktvertrieb GmbH",
     Model: "Belks AI POS",
-    SaleSoftware: {
-      ProviderIdentification: "Belks Direktvertrieb GmbH",
-      ApplicationName: "Belks AI POS",
-      SoftwareVersion: fassung
-    }
+    SaleSoftware: belksSaleSoftware()
   };
 }
 
@@ -8570,6 +8608,202 @@ window.belksFispayKoppeln = async function(o){
     tseZertifizierung: (pr.Fiscal && pr.Fiscal.TSECertificationID) || null
   };
 };
+
+/* ═══════════════════════════════════════════════════════════════════
+   v534: ANMELDEN
+   ═══════════════════════════════════════════════════════════════════
+   Nach dem Koppeln der erste Schritt, bei dem FISPAY uns etwas
+   SAGT statt nur etwas anzunehmen. Die Antwort auf den Login
+   entscheidet alles Weitere:
+
+     ProfileActive   ist ueberhaupt ein Fiskalprofil aktiv? Ohne das
+                     werden Fiskalnachrichten abgewiesen.
+     TaxKeys         welche Steuerschluessel gelten, mit Satz und
+                     Gueltigkeitsbeginn. Daran muss sich unsere
+                     7-/19-Prozent-Aufteilung messen.
+     ClientID        die TSE-Kennung. Gehoert auf den Bon.
+     ItemLimit,
+     OpenReceiptLimit,
+     MessageSizeLimit   Grenzen, die wir einhalten muessen.
+
+   Wann angemeldet wird: nach jedem Start der Kasse, und noch einmal,
+   wenn eine Anfrage mit LoggedOut beantwortet wurde. Eine Sitzung
+   endet sonst nicht von selbst - weder durch Zeitablauf noch durch
+   einen Neustart bei FISPAY. Ein neuer Login unter derselben SaleID
+   ersetzt die alte Sitzung.
+
+   Diese Fassung meldet auf Knopfdruck an und zeigt, was zurueckkommt.
+   Von selbst beim Start anzumelden kommt erst, wenn auch signiert
+   wird - vorher waere es eine Netzanfrage ohne Zweck. */
+
+window.belksFiskal = null;    /* der letzte Login-Befund */
+
+function belksJetztRfc3339(){
+  /* RFC 3339 mit Zeitzonenversatz. Nicht toISOString(): das gibt
+     immer Z und damit UTC - FISPAY vergleicht aber mit UNSERER Uhr,
+     und ein Unterschied von mehr als 60 Sekunden wird angemerkt. */
+  var d = new Date();
+  var v = -d.getTimezoneOffset();
+  var vz = v >= 0 ? "+" : "-";
+  var zz = function(n){ return (n < 10 ? "0" : "") + n; };
+  return d.getFullYear() + "-" + zz(d.getMonth()+1) + "-" + zz(d.getDate())
+       + "T" + zz(d.getHours()) + ":" + zz(d.getMinutes()) + ":" + zz(d.getSeconds())
+       + vz + zz(Math.floor(Math.abs(v)/60)) + ":" + zz(Math.abs(v) % 60);
+}
+
+window.belksFispayLogin = async function(o){
+  o = o || {};
+  var b = belksFispayBaustein();
+  if(!b) throw new Error("Der FISPAY-Baustein ist in dieser App nicht vorhanden.");
+
+  var z = await b.zustand();
+  if(!z.schluesselVorhanden || !z.ketteVorhanden){
+    throw new Error("Diese Kasse ist noch nicht gekoppelt. Erst koppeln, dann anmelden.");
+  }
+
+  var saleId = String(o.saleId || "").trim();
+  var fehler = belksSaleIdPruefen(saleId);
+  if(fehler) throw new Error(fehler);
+
+  var bediener = String(o.bediener || "").trim().slice(0, 35);
+
+  var kopf = belksKopf("Login", saleId, belksServiceId());
+  var koerper = {
+    DateTime: belksJetztRfc3339(),
+    SaleSoftware: belksSaleSoftware(),
+    SaleTerminalData: {
+      /* "Attended": ein Mensch bedient die Kasse. "Unattended" wird
+         abgewiesen, und das waere bei einem Restaurant auch falsch. */
+      TerminalEnvironment: "Attended",
+      SaleCapabilities: ["PrinterReceipt", "CashierDisplay", "CashierInput"]
+    },
+    OperatorLanguage: "de"
+  };
+  if(bediener) koerper.OperatorID = bediener;
+
+  var nachricht = { SaleToPOIRequest: {} };
+  nachricht.SaleToPOIRequest.MessageHeader = kopf;
+  nachricht.SaleToPOIRequest.LoginRequest = koerper;
+
+  var bytes = new TextEncoder().encode(JSON.stringify(nachricht));
+  var ant = await b.senden({
+    umgebung: (o.umgebung === "produktion") ? "produktion" : "test",
+    saleId: saleId, abfrage: belksAbfrage(kopf),
+    koerper: belksNachB64(bytes), zeitlimitMs: 30000
+  });
+
+  if(ant.status !== 200){
+    throw new Error("FISPAY hat mit " + (ant.status || "keiner Antwort") + " geantwortet"
+      + (ant.fehler ? " (" + ant.fehler + ")" : "") + ".");
+  }
+
+  var roh = JSON.parse(new TextDecoder().decode(belksAusB64(ant.koerper)));
+  var lr = roh && roh.SaleToPOIResponse && roh.SaleToPOIResponse.LoginResponse;
+  if(!lr) throw new Error("Die Antwort enthält keine LoginResponse.");
+
+  if(!lr.Response || lr.Response.Result !== "Success"){
+    throw new Error("Die Anmeldung wurde abgelehnt: "
+      + ((lr.Response && lr.Response.ErrorCondition) || "ohne Angabe")
+      + ((lr.Response && lr.Response.AdditionalResponse) ? " — " + lr.Response.AdditionalResponse : ""));
+  }
+
+  var f = lr.Fiscal || {};
+  var befund = {
+    zeit: Date.now(),
+    saleId: saleId,
+    profilAktiv: !!f.ProfileActive,
+    profilFassung: f.Version || null,
+    waehrung: f.Currency || null,
+    steuerschluessel: Array.isArray(f.TaxKeys) ? f.TaxKeys : [],
+    offeneBelegeGrenze: (typeof f.OpenReceiptLimit === "number") ? f.OpenReceiptLimit : null,
+    artikelGrenze: (typeof f.ItemLimit === "number") ? f.ItemLimit : null,
+    nachrichtenGrenze: (typeof f.MessageSizeLimit === "number") ? f.MessageSizeLimit : null,
+    clientId: f.ClientID || null,
+    tseSeriennummer: f.TSESerialNumber || null,
+    tseZertifizierung: f.TSECertificationID || null,
+    abschlussNummer: (typeof f.ClosingNumber === "number") ? f.ClosingNumber : null,
+    belegSpalten: (lr.Payment && lr.Payment.ReceiptColumns) || null,
+    zertifikatAblauf: (lr.Pairing && lr.Pairing.CertificateExpiry) || null,
+    zertifikatTage: (lr.Pairing && typeof lr.Pairing.CertificateDaysLeft === "number")
+                      ? lr.Pairing.CertificateDaysLeft : null,
+    erneuerungFaellig: !!(lr.Pairing && lr.Pairing.RenewalDue),
+    terminals: Array.isArray(lr.Terminals) ? lr.Terminals : [],
+    /* Hier steht unter anderem der Hinweis, wenn unsere Uhr mehr als
+       eine Minute abweicht. Das nicht zu zeigen hiesse, einen
+       bekannten Fehler zu verschweigen. */
+    hinweis: (lr.Response && lr.Response.AdditionalResponse) || null
+  };
+
+  window.belksFiskal = befund;
+  return befund;
+};
+
+/* ───────── Was der Login uns sagt, in Saetzen ─────────
+   Die Werte allein helfen niemandem an der Kasse. Was zaehlt: kann
+   signiert werden, und wenn nicht, woran liegt es. */
+window.belksFiskalTexte = function(f){
+  if(!f) return ["Noch nicht angemeldet."];
+  var t = [];
+  if(!f.profilAktiv){
+    t.push("Kein Fiskalprofil aktiv — FISPAY weist Belege ab. "
+         + "Das muss FISPAY für diese Kasse freischalten.");
+  } else {
+    t.push("Fiskalprofil aktiv" + (f.profilFassung ? " (" + f.profilFassung + ")" : "")
+         + (f.waehrung ? ", Währung " + f.waehrung : "") + ".");
+  }
+  if(f.clientId) t.push("TSE-Kennung: " + f.clientId + " — steht später auf jedem Bon.");
+  if(f.tseSeriennummer) t.push("TSE-Nummer: " + f.tseSeriennummer
+    + (f.tseZertifizierung ? ", Zertifizierung " + f.tseZertifizierung : "") + ".");
+  if(f.steuerschluessel.length){
+    t.push("Steuerschlüssel: " + f.steuerschluessel.map(function(s){
+      return s.TaxKey + " = " + s.Rate + "%";
+    }).join(", ") + ".");
+  }
+  if(f.artikelGrenze) t.push("Höchstens " + f.artikelGrenze + " Artikel je Beleg"
+    + (f.offeneBelegeGrenze !== null ? ", höchstens " + f.offeneBelegeGrenze + " offene Belege" : "") + ".");
+  if(f.zertifikatTage !== null){
+    t.push("Zertifikat läuft in " + f.zertifikatTage + " Tagen ab"
+      + (f.erneuerungFaellig ? " — ERNEUERUNG FÄLLIG." : "."));
+  }
+  if(f.abschlussNummer !== null){
+    t.push("Beim Anmelden lief ein Tagesabschluss, Nummer " + f.abschlussNummer + ".");
+  }
+  t.push(f.terminals.length
+    ? (f.terminals.length + " Terminal(s) zugeordnet.")
+    : "Keine Terminals zugeordnet — für reine Fiskalisierung nicht nötig.");
+  if(f.hinweis) t.push("Hinweis von FISPAY: " + f.hinweis);
+  return t;
+};
+
+function FispayLoginBox(props){
+  var _l = React.useState(false), laeuft = _l[0], setLaeuft = _l[1];
+  var _f = React.useState(null),  fehler = _f[0], setFehler = _f[1];
+  var _b = React.useState(window.belksFiskal), befund = _b[0], setBefund = _b[1];
+
+  function anmelden(){
+    setLaeuft(true); setFehler(null);
+    window.belksFispayLogin({ saleId: props.saleId, bediener: props.bediener, umgebung:"test" })
+      .then(function(f){ setBefund(f); setLaeuft(false); })
+      ["catch"](function(e){ setFehler((e && e.message) ? e.message : String(e)); setLaeuft(false); });
+  }
+
+  var texte = befund ? window.belksFiskalTexte(befund) : [];
+  var schlecht = !!(befund && !befund.profilAktiv);
+
+  return /*#__PURE__*/React.createElement("div", { style:{ marginTop:9 } },
+    /*#__PURE__*/React.createElement("button", { onClick:anmelden, disabled:laeuft,
+      style:{ width:"100%", padding:9, borderRadius:9, border:"none", background:"#558b2f",
+              color:"#fff", fontWeight:700, fontSize:13, opacity: laeuft ? 0.6 : 1 } },
+      laeuft ? "Meldet an …" : (befund ? "Erneut anmelden" : "Bei FISPAY anmelden")),
+    fehler && /*#__PURE__*/React.createElement("div", {
+      style:{ background:"#ffebee", border:"1px solid #ef9a9a", borderRadius:7, padding:"7px 9px",
+              fontSize:12, color:"#b71c1c", lineHeight:1.5, marginTop:6 } }, fehler),
+    befund && /*#__PURE__*/React.createElement("div", {
+      style:{ background: schlecht ? "#fff3e0" : "#fff", borderRadius:7, marginTop:6,
+              border:"1px solid " + (schlecht ? "#ffcc80" : "#c5e1a5"), padding:"8px 10px",
+              fontSize:12, color: schlecht ? "#e65100" : "#33691e", lineHeight:1.6 } },
+      texte.map(function(z, i){ return /*#__PURE__*/React.createElement("div", { key:i }, z); })));
+}
 
 /* ═══ v525: "HEUTE AUS" — GELESEN, NIE GESCHRIEBEN ═══
    Geschaltet wird die Verfuegbarkeit im Website-Admin. Sie liegt in der
@@ -28272,7 +28506,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v533"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v534"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
