@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v534</title>
+<title>eatDeSi POS v535</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8114,7 +8114,12 @@ window.belksFispayZustand = async function(){
 
 /* Die Anzeige dazu. Eigene kleine Komponente mit eigenem Zustand,
    damit die umgebende Ansicht unveraendert bleibt. */
-function FispayZustandBox(){
+/* v535: props stand hier nicht in der Klammer, wurde unten aber
+   benutzt. Auf einem gekoppelten Geraet lief die Zeile los und riss
+   die ganze Backup-Ansicht mit - auf den uebrigen Geraeten nicht,
+   weil die Bedingung davor kurzschloss. Deshalb fiel es erst auf dem
+   Hauptgeraet auf, und erst nach dem Koppeln. */
+function FispayZustandBox(props){
   var _s = React.useState(null), zustand = _s[0], setZustand = _s[1];
   var _l = React.useState(false), laeuft = _l[0], setLaeuft = _l[1];
 
@@ -28506,7 +28511,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v534"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v535"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
