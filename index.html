@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v535</title>
+<title>eatDeSi POS v536</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8170,7 +8170,14 @@ function FispayZustandBox(props){
     /* v534: angemeldet wird erst, wenn gekoppelt ist. Die SaleID
        kommt aus dem Common Name des Zertifikats. */
     (gekoppelt && roh && roh.zertifikatCn) && /*#__PURE__*/React.createElement(FispayLoginBox, {
-      saleId: belksCnZuSaleId(roh.zertifikatCn), bediener: (props && props.bediener) || "" }));
+      saleId: belksCnZuSaleId(roh.zertifikatCn), bediener: (props && props.bediener) || "" }),
+    /* v536: die Diagnose. Steht unten, weil man sie nur braucht,
+       wenn etwas nicht geht - aber sie steht da, damit man sie dann
+       nicht erst einbauen muss. */
+    da && /*#__PURE__*/React.createElement(FispayDiagnoseBox, null),
+    /* v536: und nur im gekoppelten Zustand der Weg zurueck. Wer
+       nicht gekoppelt ist, hat nichts zu verwerfen. */
+    gekoppelt && /*#__PURE__*/React.createElement(FispayNeuKoppelnBox, { fertig: pruefen }));
 }
 
 /* Der Common Name kommt als "CN=REG-00000030" zurueck, je nach
@@ -8440,6 +8447,22 @@ function belksSaleIdPruefen(roh){
   if(s.length > 35) return "Die SaleID ist länger als 35 Zeichen.";
   if(!/^[A-Z0-9]+(-[A-Z0-9]+)*$/.test(s)){
     return "Die SaleID besteht aus Großbuchstaben und Ziffern, Gruppen durch einzelne Bindestriche getrennt.";
+  }
+  /* v536: doppelte Gruppe abfangen. Beim ersten echten Koppeln stand
+     "REG-" schon im Feld, und eingetippt wurde noch einmal
+     "REG-00000030" - heraus kam "REG-REG-00000030". Die Regel oben
+     hat das durchgelassen, weil es formal eine gueltige SaleID ist.
+     Das Koppeln bindet die Seriennummer aber unwiderruflich, also
+     faellt so ein Vertipper teuer aus.
+     Zwei gleiche Gruppen HINTEREINANDER sind kein sinnvoller Name -
+     "TEST-REG-00000031" bleibt dagegen erlaubt. */
+  var gruppen = s.split("-");
+  for(var i = 1; i < gruppen.length; i++){
+    if(gruppen[i] === gruppen[i-1]){
+      return "In der SaleID steht \"" + gruppen[i] + "-" + gruppen[i]
+           + "\" - das ist doppelt. Gemeint ist vermutlich "
+           + gruppen.slice(0, i).concat(gruppen.slice(i+1)).join("-") + ".";
+    }
   }
   return null;
 }
@@ -8808,6 +8831,167 @@ function FispayLoginBox(props){
               border:"1px solid " + (schlecht ? "#ffcc80" : "#c5e1a5"), padding:"8px 10px",
               fontSize:12, color: schlecht ? "#e65100" : "#33691e", lineHeight:1.6 } },
       texte.map(function(z, i){ return /*#__PURE__*/React.createElement("div", { key:i }, z); })));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   v536: DIE DIAGNOSE
+   ═══════════════════════════════════════════════════════════════════
+   Entstanden aus einem Fehler, der nichts verraten hat: die
+   Anmeldung meldete "SSLHandshakeException: Read error ... I/O error
+   during system call, Try again". Daraus laesst sich nicht ablesen,
+   ob der Schluessel, das Zertifikat, das Netz oder die Gegenstelle
+   das Problem ist - und jede Vermutung haette ein neues APK
+   gekostet.
+
+   Also fragt die Kasse jetzt alles auf einmal und zeigt die
+   Antworten als Text zum Abfotografieren. Gesendet wird dabei
+   nichts: die Proben signieren 32 bedeutungslose Byte und bauen
+   Verbindungen auf, die sofort wieder zugehen. Man darf sie also
+   auch im Mittagsgeschaeft druecken.
+
+   Warum das kein Wegwerf-Werkzeug ist: dieselbe Anzeige beantwortet
+   spaeter im Lokal die Frage "warum geht die Kasse nicht?", ohne
+   dass jemand ein Kabel oder einen Rechner braucht. */
+
+window.belksFispayDiagnose = async function(o){
+  o = o || {};
+  var b = belksFispayBaustein();
+  if(!b) throw new Error("Der FISPAY-Baustein ist in dieser App nicht vorhanden.");
+  var a;
+  try {
+    a = await b.diagnose({ umgebung: (o.umgebung === "produktion") ? "produktion" : "test" });
+  } catch(e){
+    var m = (e && e.message) ? String(e.message) : String(e);
+    /* Eine aeltere APK-Fassung kennt die Diagnose nicht. Das ist
+       kein Fehler der Kasse, sondern ein fehlendes Stueck - und der
+       Satz dazu soll sagen, was zu tun ist. */
+    /* Capacitor meldet eine fehlende Methode als "... does not have
+       an implementation of ...". Die anderen Schreibweisen stehen
+       daneben, weil sich das zwischen den Capacitor-Fassungen schon
+       geaendert hat. */
+    if(/does not have an implementation|not implemented|nicht implementiert|unimplemented|NoSuchMethod/i.test(m)){
+      throw new Error("Diese APK-Fassung kennt die Diagnose noch nicht. Dafür braucht es ein neues APK.");
+    }
+    throw e;
+  }
+  return (a && a.bericht) ? String(a.bericht) : "Der Bericht kam leer zurück.";
+};
+
+function FispayDiagnoseBox(){
+  var _l = React.useState(false),  laeuft  = _l[0], setLaeuft  = _l[1];
+  var _b = React.useState(null),   bericht = _b[0], setBericht = _b[1];
+
+  function starten(){
+    setLaeuft(true); setBericht(null);
+    window.belksFispayDiagnose({ umgebung:"test" })
+      .then(function(t){ setBericht(t); setLaeuft(false); })
+      ["catch"](function(e){
+        setBericht("Die Diagnose selbst ist gescheitert: "
+          + ((e && e.message) ? e.message : String(e)));
+        setLaeuft(false);
+      });
+  }
+
+  return /*#__PURE__*/React.createElement("div", { style:{ marginTop:9 } },
+    /*#__PURE__*/React.createElement("button", { onClick:starten, disabled:laeuft,
+      style:{ padding:"5px 10px", borderRadius:8, border:"1px solid #cfd8dc",
+              background:"#eceff1", color:"#37474f", fontSize:11, fontWeight:700,
+              opacity: laeuft ? 0.6 : 1 } },
+      laeuft ? "Prüft … (bis zu 1 Minute)" : "🔎 Diagnose"),
+    bericht && /*#__PURE__*/React.createElement("pre", {
+      style:{ marginTop:6, marginBottom:0, padding:"8px 9px", background:"#263238",
+              color:"#eceff1", borderRadius:7, fontSize:10, lineHeight:1.45,
+              whiteSpace:"pre-wrap", wordBreak:"break-word",
+              maxHeight:320, overflowY:"auto", userSelect:"text" } },
+      bericht),
+    bericht && /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:10, color:"#78909c", marginTop:4, lineHeight:1.45 } },
+      "Bildschirmfoto davon genügt — darin steht kein Schlüssel, nur was er darf."));
+}
+
+/* ───────── Neu koppeln ─────────
+   Der gefaehrlichste Knopf der ganzen Kasse, und deshalb der am
+   besten verriegelte. Er wirft den Schluessel weg. Danach ist das
+   vorhandene Zertifikat Altpapier, die Kasse kann nicht mehr
+   signieren, und es braucht einen frischen Kopplungscode aus dem
+   Portal.
+
+   Es gibt ihn trotzdem, weil der umgekehrte Fall schlimmer waere:
+   ein Schluessel, der aus irgendeinem Grund nicht taugt, und kein
+   Weg, einen neuen zu erzeugen, ausser ein neues APK zu bauen.
+
+   Die Verriegelung ist Absicht und keine Schikane: erst
+   aufklappen, dann den Satz abtippen. Wer ihn abtippt, hat
+   gelesen, was er anrichtet. */
+window.belksFispayNeuKoppeln = async function(bestaetigung){
+  var satz = "JA ICH WILL NEU KOPPELN";
+  if(String(bestaetigung || "").trim() !== satz){
+    throw new Error("Zum Neu-Koppeln muss genau dieser Satz dastehen: " + satz);
+  }
+  var b = belksFispayBaustein();
+  if(!b) throw new Error("Der FISPAY-Baustein ist in dieser App nicht vorhanden.");
+  await b.loeschen({ bestaetigung: satz });
+  return true;
+};
+
+function FispayNeuKoppelnBox(props){
+  var _o = React.useState(false), offen = _o[0], setOffen = _o[1];
+  var _t = React.useState(""),    text  = _t[0], setText  = _t[1];
+  var _l = React.useState(false), laeuft = _l[0], setLaeuft = _l[1];
+  var _f = React.useState(null),  fehler = _f[0], setFehler = _f[1];
+
+  var satz = "JA ICH WILL NEU KOPPELN";
+  var passt = String(text).trim() === satz;
+
+  function loslegen(){
+    setLaeuft(true); setFehler(null);
+    window.belksFispayNeuKoppeln(text)
+      .then(function(){
+        setLaeuft(false); setOffen(false); setText("");
+        if(props && props.fertig) props.fertig();
+      })
+      ["catch"](function(e){
+        setFehler((e && e.message) ? e.message : String(e)); setLaeuft(false);
+      });
+  }
+
+  if(!offen){
+    return /*#__PURE__*/React.createElement("div", { style:{ marginTop:8 } },
+      /*#__PURE__*/React.createElement("button", {
+        onClick: function(){ setOffen(true); },
+        style:{ padding:"3px 7px", borderRadius:7, border:"1px solid #e0e0e0",
+                background:"transparent", color:"#9e9e9e", fontSize:10 } },
+        "Neu koppeln …"));
+  }
+
+  return /*#__PURE__*/React.createElement("div", {
+    style:{ marginTop:8, background:"#fff8e1", border:"1px solid #ffcc80",
+            borderRadius:7, padding:"8px 9px" } },
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:11, color:"#e65100", lineHeight:1.5, marginBottom:6 } },
+      "Das verwirft den Schlüssel dieser Kasse. Das jetzige Zertifikat ist danach "
+      + "unbrauchbar, und es braucht einen neuen Kopplungscode aus dem FISPAY-Portal. "
+      + "Bis dahin kann diese Kasse nicht signieren."),
+    /*#__PURE__*/React.createElement("input", {
+      value: text, onChange: function(ev){ setText(ev.target.value); },
+      placeholder: satz, autoCapitalize:"characters", autoCorrect:"off", spellCheck:false,
+      style:{ width:"100%", boxSizing:"border-box", padding:"6px 8px", fontSize:12,
+              borderRadius:6, border:"1px solid " + (passt ? "#ef9a9a" : "#ffcc80") } }),
+    /*#__PURE__*/React.createElement("div", {
+      style:{ display:"flex", gap:6, marginTop:6 } },
+      /*#__PURE__*/React.createElement("button", {
+        onClick: function(){ setOffen(false); setText(""); setFehler(null); }, disabled: laeuft,
+        style:{ flex:1, padding:"6px 8px", borderRadius:7, border:"1px solid #cfd8dc",
+                background:"#eceff1", color:"#37474f", fontSize:11, fontWeight:700 } },
+        "Abbrechen"),
+      /*#__PURE__*/React.createElement("button", {
+        onClick: loslegen, disabled: !passt || laeuft,
+        style:{ flex:1, padding:"6px 8px", borderRadius:7, border:"none",
+                background: (passt && !laeuft) ? "#c62828" : "#e0e0e0",
+                color: (passt && !laeuft) ? "#fff" : "#9e9e9e", fontSize:11, fontWeight:700 } },
+        laeuft ? "Verwirft …" : "Schlüssel verwerfen")),
+    fehler && /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:11, color:"#b71c1c", marginTop:6, lineHeight:1.45 } }, fehler));
 }
 
 /* ═══ v525: "HEUTE AUS" — GELESEN, NIE GESCHRIEBEN ═══
@@ -28511,7 +28695,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v535"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v536"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
