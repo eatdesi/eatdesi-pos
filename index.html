@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v537</title>
+<title>eatDeSi POS v538</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8848,7 +8848,11 @@ function FispayLoginBox(props){
       style:{ background: schlecht ? "#fff3e0" : "#fff", borderRadius:7, marginTop:6,
               border:"1px solid " + (schlecht ? "#ffcc80" : "#c5e1a5"), padding:"8px 10px",
               fontSize:12, color: schlecht ? "#e65100" : "#33691e", lineHeight:1.6 } },
-      texte.map(function(z, i){ return /*#__PURE__*/React.createElement("div", { key:i }, z); })));
+      texte.map(function(z, i){ return /*#__PURE__*/React.createElement("div", { key:i }, z); })),
+    /* v538: signieren kann nur, wer angemeldet ist UND ein aktives
+       Fiskalprofil hat. Ohne das weist FISPAY jeden Beleg ab, und
+       der Knopf waere eine Einladung zu einem Fehlschlag. */
+    befund && befund.profilAktiv && /*#__PURE__*/React.createElement(FispayBelegBox, { saleId: props.saleId }));
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -9010,6 +9014,796 @@ function FispayNeuKoppelnBox(props){
         laeuft ? "Verwirft …" : "Schlüssel verwerfen")),
     fehler && /*#__PURE__*/React.createElement("div", {
       style:{ fontSize:11, color:"#b71c1c", marginTop:6, lineHeight:1.45 } }, fehler));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   v538: DER BELEG — AUS EINER BESTELLUNG WIRD EIN SIGNIERTER VORGANG
+   ═══════════════════════════════════════════════════════════════════
+   Bis hierher konnte die Kasse sich ausweisen und anmelden. Jetzt
+   kommt das, wofuer das alles da ist: ein Beleg geht an die TSE und
+   kommt signiert zurueck.
+
+   Die Kasse rechnet anders als der Fiskus, und genau daran scheitert
+   eine Anbindung. Drei Stellen sind es:
+
+   1. RABATT. Die Kasse zieht ihn von der GESAMTSUMME ab und laesst
+      die Artikelpreise stehen. FISPAY verlangt, dass die Summe der
+      Positionen auf den Cent zur Zahlung passt - sonst
+      TotalsMismatch, und dann ist NICHTS signiert. Ein Rabatt wird
+      deshalb zu je einer Zeile PRO STEUERSCHLUESSEL, anteilig
+      verteilt; sonst verschoebe sich die Umsatzsteuer zwischen 7 %
+      und 19 %. Die letzte Zeile bekommt den Restcent.
+
+   2. TRINKGELD. Bargeld-Trinkgeld ist eine eigene Zeile und steckt
+      zugleich in der Barzahlung. Karten-Trinkgeld NICHT: das setzt
+      das Terminal selbst ein. Schickt die Kasse es trotzdem mit,
+      zaehlt es doppelt.
+
+   3. STEUERSCHLUESSEL. Speisen 2 (7 %), Getraenke 1 (19 %),
+      Liefergebuehr 1, Trinkgeld und Gutschein 5. FISPAY schickt die
+      Liste beim Anmelden NICHT mit - die Nummern stehen fest in der
+      Doku, nicht im Profil.
+
+   Nichts davon wird geraten: jeder Beleg laeuft vor dem Senden durch
+   belksBelegPruefen, und nur wenn das sagt "geht auf", geht er raus.
+   Lieber hier anhalten als draussen eine halbe Signatur.
+
+   Der Quelltext hierfuer liegt seit Wochen geprueft im Archiv
+   (zuordnung.ts, fiskal.ts, zusammen ueber 500 geprueften Faelle).
+   Was hier steht, ist dieselbe Rechnung in der Sprache dieser Datei.
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* ───────── Geld ─────────
+   Gerechnet wird in ganzen Cent. Gleitkomma darf an Geld nicht
+   heran: 0.1 + 0.2 ist dort nicht 0.3, und ein Beleg, der um einen
+   Cent nicht aufgeht, wird vollstaendig abgewiesen. */
+function belksCentAus(wert){
+  var t = (typeof wert === "number") ? wert.toFixed(2) : String(wert == null ? "" : wert).trim();
+  if(!/^-?\d+(\.\d{1,2})?$/.test(t)) throw new Error("Betrag hat kein erlaubtes Format: " + t);
+  var neg = t.charAt(0) === "-";
+  var teile = t.replace("-", "").split(".");
+  var bruch = (teile[1] || "") + "00";
+  var cent = parseInt(teile[0], 10) * 100 + parseInt(bruch.slice(0, 2), 10);
+  return neg ? -cent : cent;
+}
+function belksBetrag(cent){
+  if(!(typeof cent === "number") || Math.floor(cent) !== cent){
+    throw new Error("Cent muss ganzzahlig sein: " + cent);
+  }
+  /* Hier stand bis zuletzt ein Riegel gegen -0, weil JSON daraus
+     "-0" macht und ein Beleg mit einem Betrag von minus null ein
+     Formatfehler ist, ueber den man lange sucht. Die Gegenprobe hat
+     gezeigt, dass er nie greift: toFixed(2) macht aus -0 schon
+     "0.00". Der Riegel ist also nicht vorsichtig, sondern tot - und
+     toter Code sieht aus wie eine Absicherung, ohne eine zu sein.
+     Die Eigenschaft bleibt geprueft, die Zeile ist weg. */
+  return Number((cent / 100).toFixed(2));
+}
+/* Nur fuer Meldungen an Menschen: "11,50 EUR" statt 11.5 */
+function belksEuroText(cent){
+  var v = (Math.abs(cent) / 100).toFixed(2).replace(".", ",");
+  return (cent < 0 ? "-" : "") + v + " EUR";
+}
+
+/* Hoechstens 11 Stellen vor dem Komma. */
+var BELKS_CENT_GRENZE = 99999999999 * 100 + 99;
+
+/* ───────── Steuerschlüssel ─────────
+   Die Nummern sind nicht unsere Erfindung und nicht verhandelbar:
+   1 allgemein (19 %), 2 ermaessigt (7 %; Speisen im Restaurant seit
+   1.1.2026), 3/4 Land- und Forstwirtschaft, 5 nicht steuerbar,
+   6 steuerfrei, 7 nicht ermittelbar (nur auf Forderungszeilen),
+   8 Nullsatz, 11 bis 43 historische Saetze, ab 1000 eigene
+   Schluessel des Fiskalprofils. */
+var BELKS_SCHLUESSEL_FEST = [1,2,3,4,5,6,7,8,11,12,13,21,22,23,33,43];
+function belksSteuerschluesselGueltig(k){
+  if(typeof k !== "number" || Math.floor(k) !== k) return false;
+  return BELKS_SCHLUESSEL_FEST.indexOf(k) >= 0 || k >= 1000;
+}
+
+var BELKS_SCHLUESSEL_SPEISEN   = 2;    /* 7 %  */
+var BELKS_SCHLUESSEL_GETRAENKE = 1;    /* 19 % */
+var BELKS_SCHLUESSEL_NEUTRAL   = 5;    /* nicht steuerbar */
+
+/* ───────── Geschäftsvorfälle ───────── */
+var BELKS_VORFAELLE = [
+  "Revenue","ContainerDeposit","ContainerDepositRefund","Discount","Surcharge",
+  "SubsidyGenuine","SubsidyNonGenuine","TipBusiness","TipEmployee",
+  "SinglePurposeVoucherSale","SinglePurposeVoucherRedemption",
+  "MultiPurposeVoucherSale","MultiPurposeVoucherRedemption",
+  "ReceivableCreation","ReceivableSettlement",
+  "DownPaymentCreation","DownPaymentSettlement",
+  "OpeningBalance","CashTransfer","PrivateWithdrawal","PrivateDeposit","WagePayment",
+  "OtherInflow","OtherOutflow","CashDifference"
+];
+/* Die fuenf reinen Bargeld-Vorfaelle: genau eine Cash-Zahlung
+   gleicher Hoehe, sonst nichts. */
+var BELKS_BARGELD_VORFALL = ["OpeningBalance","CashTransfer","PrivateWithdrawal","PrivateDeposit","WagePayment"];
+/* Diese tragen zwingend Schluessel 5. */
+var BELKS_SCHLUESSEL_FUENF = BELKS_BARGELD_VORFALL.concat(
+  ["TipEmployee","MultiPurposeVoucherSale","MultiPurposeVoucherRedemption","ReceivableCreation"]);
+/* Diese drei brauchen zusaetzlich einen Namen. */
+var BELKS_BARGELD_MIT_NAME = ["OtherInflow","OtherOutflow","CashDifference"];
+/* Alle acht duerfen nie in einer Kartenzahlung stehen. */
+var BELKS_NUR_FINISH = BELKS_BARGELD_VORFALL.concat(BELKS_BARGELD_MIT_NAME);
+/* Diese brauchen eine Referenz. */
+var BELKS_BRAUCHT_REFERENZ = ["ReceivableSettlement","DownPaymentSettlement"];
+
+var BELKS_ZAHLUNGSARTEN = ["Cash","NonCash","DebitCard","CreditCard","ElectronicPaymentService","StoredValueCard"];
+
+/* ───────── Die Zeilenrechnung ─────────
+   ItemAmount = Quantity / Factor x UnitPrice + Summe PriceChanges,
+   auf den Cent gerundet. Quantity hat bis zu 3 Bruchstellen,
+   UnitPrice bis zu 5 - das Produkt also bis zu 8. Gerechnet wird in
+   ganzen Zahlen, damit kein Gleitkomma dazwischenkommt; gerundet
+   wird "halb von null weg", wie der Handel es erwartet. */
+function belksZeilenBetragCent(p){
+  var menge  = Math.round(p.Quantity * 1000);
+  var faktor = Math.round(((p.Factor == null) ? 1 : p.Factor) * 1000);
+  var preis  = Math.round(p.UnitPrice * 100000);
+  if(faktor === 0) throw new Error("Factor darf nicht 0 sein");
+  var zaehler = menge * preis;
+  var nenner  = faktor * 1000;
+  var cent = Math.trunc(zaehler / nenner);
+  var rest = zaehler % nenner;
+  if(Math.abs(rest) * 2 >= Math.abs(nenner)) cent += (zaehler < 0 ? -1 : 1);
+  var aenderungen = p.PriceChanges || [];
+  for(var i = 0; i < aenderungen.length; i++) cent += belksCentAus(aenderungen[i].Amount);
+  return cent;
+}
+
+function belksBruchstellenOk(n, max){
+  if(typeof n !== "number" || !isFinite(n)) return false;
+  var s = n.toFixed(Math.min(max + 4, 10)).replace(/0+$/, "");
+  var i = s.indexOf(".");
+  if(i < 0) return true;
+  return s.length - i - 1 <= max;
+}
+
+function belksPositionPruefen(p, vorige){
+  var f = [];
+  var nr = "Items[ItemID " + (p && p.ItemID) + "]";
+  function rueg(feld, grund, code){ f.push({ feld:feld, grund:grund, code:code }); }
+
+  if(!(typeof p.ItemID === "number" && Math.floor(p.ItemID) === p.ItemID) || p.ItemID < 1){
+    rueg(nr + ".ItemID", "muss eine ganze Zahl ab 1 sein", "InvalidFiscalData");
+  }
+  if(vorige && typeof p.ItemID === "number" && p.ItemID <= vorige.ItemID){
+    rueg(nr + ".ItemID", "muss aufsteigend sein (vorige: " + vorige.ItemID + ")", "InvalidFiscalData");
+  }
+  if(typeof p.ProductLabel !== "string" || p.ProductLabel.length < 1 || p.ProductLabel.length > 255){
+    rueg(nr + ".ProductLabel", "1 bis 255 Zeichen", "InvalidFiscalData");
+  }
+  if(typeof p.Quantity !== "number" || p.Quantity === 0){
+    rueg(nr + ".Quantity", "darf nicht 0 sein", "InvalidItem");
+  } else if(!belksBruchstellenOk(p.Quantity, 3)){
+    rueg(nr + ".Quantity", "hoechstens 3 Bruchstellen", "InvalidFiscalData");
+  }
+  if(p.Factor !== undefined){
+    if(typeof p.Factor !== "number" || p.Factor <= 0){
+      rueg(nr + ".Factor", "muss positiv sein", "InvalidItem");
+    } else if(!belksBruchstellenOk(p.Factor, 3)){
+      rueg(nr + ".Factor", "hoechstens 3 Bruchstellen", "InvalidFiscalData");
+    }
+  }
+  if(typeof p.UnitPrice !== "number" || !belksBruchstellenOk(p.UnitPrice, 5)){
+    rueg(nr + ".UnitPrice", "hoechstens 5 Bruchstellen", "InvalidFiscalData");
+  }
+  if(typeof p.ItemAmount !== "number" || !belksBruchstellenOk(p.ItemAmount, 2)){
+    rueg(nr + ".ItemAmount", "hoechstens 2 Bruchstellen", "InvalidFiscalData");
+  }
+  if(!belksSteuerschluesselGueltig(p.TaxKey)){
+    rueg(nr + ".TaxKey", "unbekannter Steuerschluessel: " + p.TaxKey, "InvalidItem");
+  }
+  if(BELKS_VORFAELLE.indexOf(p.BusinessCaseType) < 0){
+    rueg(nr + ".BusinessCaseType", "unbekannt: " + p.BusinessCaseType, "InvalidItem");
+  }
+
+  /* Die Rechnung selbst - nur wenn die Teile stimmen. Sonst steht
+     der Fehler schon da und eine zweite Meldung verwirrt nur. */
+  if(f.length === 0){
+    var soll;
+    try { soll = belksZeilenBetragCent(p); }
+    catch(e){ f.push({ feld:nr, grund:String(e && e.message), code:"InvalidItem" }); return f; }
+    var ist = belksCentAus(p.ItemAmount);
+    if(soll !== ist){
+      rueg(nr + ".ItemAmount", "Rechnung stimmt nicht: " + belksEuroText(ist) + " gesendet, "
+        + belksEuroText(soll) + " ergibt Quantity/Factor x UnitPrice"
+        + ((p.PriceChanges || []).length ? " + PriceChanges" : ""), "InvalidItem");
+    }
+    if(Math.abs(ist) > BELKS_CENT_GRENZE){
+      rueg(nr + ".ItemAmount", "hoechstens 11 Stellen vor dem Komma", "InvalidFiscalData");
+    }
+  }
+
+  if(p.TaxKey === 7 && p.BusinessCaseType !== "ReceivableSettlement"){
+    rueg(nr + ".TaxKey", "Schluessel 7 nur auf ReceivableSettlement-Zeilen", "InvalidItem");
+  }
+  if(BELKS_SCHLUESSEL_FUENF.indexOf(p.BusinessCaseType) >= 0 && p.TaxKey !== 5){
+    rueg(nr + ".TaxKey", p.BusinessCaseType + " traegt Steuerschluessel 5, nicht " + p.TaxKey, "InvalidItem");
+  }
+  if(BELKS_BARGELD_MIT_NAME.indexOf(p.BusinessCaseType) >= 0 && !p.BusinessCaseName){
+    rueg(nr + ".BusinessCaseName", "bei " + p.BusinessCaseType + " erforderlich", "InvalidItem");
+  }
+  if(p.BusinessCaseName !== undefined &&
+     (typeof p.BusinessCaseName !== "string" || p.BusinessCaseName.length < 1 || p.BusinessCaseName.length > 40)){
+    rueg(nr + ".BusinessCaseName", "1 bis 40 Zeichen", "InvalidFiscalData");
+  }
+  if(BELKS_BRAUCHT_REFERENZ.indexOf(p.BusinessCaseType) >= 0 && !p.Reference){
+    rueg(nr + ".Reference", "bei " + p.BusinessCaseType + " erforderlich", "InvalidItem");
+  }
+  return f;
+}
+
+function belksZahlungPruefen(z, i){
+  var f = [];
+  var nr = "Payments[" + i + "]";
+  function rueg(feld, grund, code){ f.push({ feld:feld, grund:grund, code:code }); }
+
+  if(BELKS_ZAHLUNGSARTEN.indexOf(z.Kind) < 0){
+    rueg(nr + ".Kind", "unbekannte Zahlungsart: " + z.Kind, "InvalidFiscalData");
+  }
+  if(typeof z.Amount !== "number" || !belksBruchstellenOk(z.Amount, 2)){
+    rueg(nr + ".Amount", "hoechstens 2 Bruchstellen", "InvalidFiscalData");
+  }
+  if(z.Currency !== undefined){
+    if(z.Kind !== "Cash") rueg(nr + ".Currency", "Fremdwaehrung nur bei Kind \"Cash\"", "InvalidAmount");
+    if(z.ForeignAmount === undefined) rueg(nr + ".ForeignAmount", "mit Currency erforderlich", "InvalidFiscalData");
+    if(!/^[A-Z]{3}$/.test(String(z.Currency))) rueg(nr + ".Currency", "drei Grossbuchstaben", "InvalidFiscalData");
+  }
+  if(z.ForeignAmount !== undefined && z.Currency === undefined){
+    rueg(nr + ".Currency", "mit ForeignAmount erforderlich", "InvalidFiscalData");
+  }
+  if(z.ForeignAmount !== undefined && typeof z.Amount === "number"
+     && z.Amount !== 0 && z.ForeignAmount !== 0
+     && ((z.Amount < 0) !== (z.ForeignAmount < 0))){
+    rueg(nr + ".ForeignAmount", "Vorzeichen muss zu Amount passen", "InvalidAmount");
+  }
+  return f;
+}
+
+function belksSicherCent(n){
+  try { return belksCentAus(n); } catch(e){ return 0; }
+}
+
+/* ───────── Der ganze Beleg ─────────
+   Die eine Rechnung, an der alles haengt: die Summe der Positionen
+   muss der Gegenseite entsprechen - Zahlungen, Kartengeld dieser
+   Zahlung, Stornos. Stimmt sie nicht, weist FISPAY den ganzen Beleg
+   ab und es ist nichts gebucht und nichts signiert. */
+function belksBelegPruefen(e){
+  var fehler = [];
+  var pos = e.positionen || [];
+  var zah = e.zahlungen || [];
+  var i;
+
+  var grenze = (typeof e.grenzePositionen === "number") ? e.grenzePositionen : 500;
+  if(pos.length > grenze){
+    fehler.push({ feld:"Items", grund: pos.length + " Positionen, Grenze " + grenze, code:"InvalidFiscalData" });
+  }
+  for(i = 0; i < pos.length; i++){
+    fehler = fehler.concat(belksPositionPruefen(pos[i], i > 0 ? pos[i-1] : undefined));
+  }
+  for(i = 0; i < zah.length; i++){
+    fehler = fehler.concat(belksZahlungPruefen(zah[i], i));
+  }
+
+  if(e.istAuftrag && zah.length){
+    fehler.push({ feld:"Payments", grund:"ein Auftrag (ProcessType \"Order\") traegt keine Zahlungen",
+                  code:"InvalidFiscalData" });
+  }
+
+  var bargeld = pos.filter(function(p){ return BELKS_NUR_FINISH.indexOf(p.BusinessCaseType) >= 0; });
+  if(bargeld.length){
+    if(e.alsZahlung){
+      fehler.push({ feld:"Items", grund: bargeld[0].BusinessCaseType + " darf nicht in einem PaymentRequest stehen",
+                    code:"InvalidItem" });
+    }
+    if(pos.length !== 1){
+      fehler.push({ feld:"Items", grund:"ein Beleg mit " + bargeld[0].BusinessCaseType + " traegt genau eine Position",
+                    code:"InvalidItem" });
+    }
+    var barOnly = zah.filter(function(z){ return z.Kind === "Cash"; });
+    if(zah.length !== 1 || barOnly.length !== 1){
+      fehler.push({ feld:"Payments", grund:"genau eine Cash-Zahlung und sonst nichts", code:"InvalidItem" });
+    } else if(pos.length === 1 && belksCentAus(barOnly[0].Amount) !== belksCentAus(pos[0].ItemAmount)){
+      fehler.push({ feld:"Payments[0].Amount", grund:"muss dem Positionsbetrag entsprechen ("
+        + belksEuroText(belksCentAus(pos[0].ItemAmount)) + ")", code:"InvalidItem" });
+    }
+  }
+
+  var positionenCent = pos.reduce(function(s, p){ return s + belksSicherCent(p.ItemAmount); }, 0);
+  var rechts = zah.reduce(function(s, z){ return s + belksSicherCent(z.Amount); }, 0);
+  var zahlungenCent = rechts;
+  /* Ein fehlendes Trinkgeld heisst 0. Ohne diese Absicherung wird
+     die ganze Bilanz NaN, und NaN ist nie 0 - dann waere eine
+     Kartenzahlung ohne Trinkgeld gar nicht mehr buchbar. */
+  function tip(n){ return (typeof n === "number" && isFinite(n)) ? n : 0; }
+  (e.kartengeld || []).forEach(function(k){ rechts += (k.refund ? -1 : 1) * (k.betragCent - tip(k.tipCent)); });
+  (e.stornos || []).forEach(function(r){ rechts -= (r.betragCent - tip(r.tipCent)); });
+  if(e.dieseZahlung){
+    rechts += (e.dieseZahlung.refund ? -1 : 1) * (e.dieseZahlung.betragCent - tip(e.dieseZahlung.tipCent));
+  }
+  var abweichung = positionenCent - rechts;
+
+  /* Ein Auftrag hat keine Bilanz - seine Fiskaldaten sind die
+     Positionen. */
+  if(!e.istAuftrag && abweichung !== 0){
+    fehler.push({ feld:"FiscalData",
+      grund:"Belegsumme stimmt nicht: Positionen " + belksEuroText(positionenCent)
+          + ", Gegenseite " + belksEuroText(rechts) + ", Abweichung " + belksEuroText(abweichung),
+      code:"TotalsMismatch" });
+  }
+
+  return { gueltig: fehler.length === 0, fehler: fehler, positionenCent: positionenCent,
+           zahlungenCent: zahlungenCent, abweichungCent: abweichung };
+}
+
+/* ───────── Bestellung → Fiskaldaten ───────── */
+
+function belksSteuerschluesselVonArtikel(a){
+  return (a && a.taxRate === "drinks") ? BELKS_SCHLUESSEL_GETRAENKE : BELKS_SCHLUESSEL_SPEISEN;
+}
+function belksStueckpreisCent(a){
+  var p = (a.finalPrice != null) ? a.finalPrice : a.price;
+  return belksCentAus(Number(p) || 0);
+}
+function belksMenge(a){
+  var q = Number(a.qty);
+  return (isFinite(q) && q !== 0) ? q : 1;
+}
+
+/* Rabatt anteilig auf die Steuerschluessel, der letzte bekommt den
+   Rest. Ohne diesen Rest fehlt oder uebersteigt ein Cent - und
+   FISPAY weist dann den ganzen Beleg ab. */
+function belksRabattVerteilen(nachSchluessel, rabattCent){
+  var summe = nachSchluessel.reduce(function(s, x){ return s + x.bruttoCent; }, 0);
+  if(rabattCent <= 0 || summe <= 0) return [];
+  if(rabattCent > summe){
+    throw new Error("Rabatt (" + belksEuroText(rabattCent) + ") ist groesser als die Summe der Artikel ("
+      + belksEuroText(summe) + ")");
+  }
+  var out = [], verteilt = 0;
+  for(var i = 0; i < nachSchluessel.length; i++){
+    var x = nachSchluessel[i], anteil;
+    if(i === nachSchluessel.length - 1){
+      anteil = rabattCent - verteilt;
+    } else {
+      anteil = Math.round(rabattCent * x.bruttoCent / summe);
+      verteilt += anteil;
+    }
+    if(anteil !== 0) out.push({ schluessel: x.schluessel, rabattCent: anteil });
+  }
+  return out;
+}
+
+function belksZahlartUebersetzen(m){
+  var s = String(m || "").toLowerCase();
+  if(s === "bar" || s === "cash")           return { kind:"Cash" };
+  if(s === "karte" || s === "card")         return { kind:"DebitCard" };
+  if(s === "gutschein" || s === "voucher")  return { kind:"StoredValueCard", name:"Gutschein" };
+  if(s === "rechnung" || s === "offen")     return { kind:"NonCash", name:"Rechnung" };
+  if(s === "paypal" || s === "online")      return { kind:"ElectronicPaymentService", name:(m || "Online") };
+  /* Eine unbekannte Zahlart NICHT stillschweigend zu Bargeld machen -
+     das waere ein falscher Kassenbestand im Tagesabschluss. */
+  return { kind:"NonCash", name:(m || "Unbekannt") };
+}
+
+function belksBestellungUmwandeln(o){
+  o = o || {};
+  var hinweise = [], positionen = [], id = 1;
+  var vorzeichen = o.storniert ? -1 : 1;
+  var imHaus = (o.inHouse === undefined) ? (o.tableId != null) : !!o.inHouse;
+
+  if(o.gutscheinVerkauf){
+    /* Ein Gutscheinverkauf ist kein Umsatz - erst das Einloesen ist
+       einer. Deshalb Schluessel 5. */
+    var gv = vorzeichen * belksCentAus(Number(o.total) || 0);
+    positionen.push({ ItemID:id++, ProductLabel:"Gutschein",
+      Quantity:vorzeichen, UnitPrice:belksBetrag(Math.abs(gv)), ItemAmount:belksBetrag(gv),
+      TaxKey:BELKS_SCHLUESSEL_NEUTRAL, BusinessCaseType:"MultiPurposeVoucherSale" });
+    hinweise.push("Gutscheinverkauf: kein Umsatz, Steuerschluessel 5.");
+  } else {
+    var eimer = [], eimerIndex = {};
+    (o.items || []).forEach(function(a){
+      var q = belksMenge(a) * vorzeichen;
+      var stueck = belksStueckpreisCent(a);
+      var zeile = belksCentAus(Number((belksMenge(a) * stueck / 100).toFixed(2))) * vorzeichen;
+      var k = belksSteuerschluesselVonArtikel(a);
+      positionen.push({ ItemID:id++,
+        ProductLabel:String(a.name || "Artikel").slice(0, 255),
+        Quantity:q, UnitPrice:belksBetrag(stueck), ItemAmount:belksBetrag(zeile),
+        TaxKey:k, BusinessCaseType:"Revenue", InHouse:imHaus });
+      if(eimerIndex[k] === undefined){ eimerIndex[k] = eimer.length; eimer.push({ schluessel:k, bruttoCent:0 }); }
+      eimer[eimerIndex[k]].bruttoCent += Math.abs(zeile);
+    });
+
+    /* Liefergebuehr ist eine eigene Leistung, 19 %. */
+    var gebuehr = belksCentAus(Number(o.lieferGebuehr) || 0);
+    if(gebuehr > 0){
+      var g = gebuehr * vorzeichen;
+      positionen.push({ ItemID:id++, ProductLabel:"Liefergebuehr",
+        Quantity:vorzeichen, UnitPrice:belksBetrag(gebuehr), ItemAmount:belksBetrag(g),
+        TaxKey:BELKS_SCHLUESSEL_GETRAENKE, BusinessCaseType:"Revenue", InHouse:false });
+      var kg = BELKS_SCHLUESSEL_GETRAENKE;
+      if(eimerIndex[kg] === undefined){ eimerIndex[kg] = eimer.length; eimer.push({ schluessel:kg, bruttoCent:0 }); }
+      eimer[eimerIndex[kg]].bruttoCent += gebuehr;
+    }
+
+    var rabatt = belksCentAus(Number(o.rabatt) || 0);
+    if(rabatt > 0){
+      var anteile = belksRabattVerteilen(eimer, rabatt);
+      anteile.forEach(function(r){
+        /* UnitPrice traegt das WIRTSCHAFTLICHE Vorzeichen - ein
+           Nachlass ist immer negativ. Das Storno-Vorzeichen sitzt
+           allein in Quantity. Sonst wird zweimal negiert: die
+           Belegsumme stimmt dann zwar, die Zeilenrechnung aber
+           nicht, und FISPAY weist mit InvalidItem ab. */
+        var einzel = -r.rabattCent;
+        positionen.push({ ItemID:id++,
+          ProductLabel:"Rabatt " + (r.schluessel === BELKS_SCHLUESSEL_SPEISEN ? "7 %" : "19 %"),
+          Quantity:vorzeichen, UnitPrice:belksBetrag(einzel), ItemAmount:belksBetrag(einzel * vorzeichen),
+          TaxKey:r.schluessel, BusinessCaseType:"Discount" });
+      });
+      if(anteile.length > 1){
+        hinweise.push("Rabatt " + belksEuroText(rabatt) + " auf " + anteile.length + " Steuerschluessel verteilt.");
+      }
+    }
+  }
+
+  var zahlungen = [];
+  var gutschein = belksCentAus(Number(o.gutscheinBetrag) || 0);
+  var trinkgeld = belksCentAus(Number(o.trinkgeld) || 0);
+
+  var det = o.splitDetails;
+  var zahltMitKarte = (Array.isArray(det) && det.length)
+    ? det.some(function(d){ return String(d.method || "").toLowerCase() === "karte"; })
+    : String(o.payMethod || "").toLowerCase() === "karte";
+
+  var kartenTrinkgeldCent = 0;
+  if(trinkgeld > 0){
+    if(zahltMitKarte){
+      /* Karten-Trinkgeld setzt das Terminal selbst als Zeile ein.
+         Schicken wir es auch, zaehlt es doppelt. */
+      kartenTrinkgeldCent = trinkgeld;
+      hinweise.push("Trinkgeld " + belksEuroText(trinkgeld) + " geht an das Terminal, nicht als Position.");
+    } else {
+      positionen.push({ ItemID:id++, ProductLabel:"Trinkgeld",
+        Quantity:vorzeichen, UnitPrice:belksBetrag(trinkgeld), ItemAmount:belksBetrag(trinkgeld * vorzeichen),
+        TaxKey:BELKS_SCHLUESSEL_NEUTRAL, BusinessCaseType:"TipEmployee" });
+    }
+  }
+
+  var kartenBetragCent = 0;
+  if(Array.isArray(det) && det.length){
+    det.forEach(function(d){
+      var c = belksCentAus(Number(d.amount) || 0) * vorzeichen;
+      if(c === 0) return;
+      var u = belksZahlartUebersetzen(d.method);
+      if(u.kind === "DebitCard"){ kartenBetragCent += c; return; }
+      var z = { Kind:u.kind, Amount:belksBetrag(c) };
+      if(u.name) z.Name = u.name;
+      zahlungen.push(z);
+    });
+  } else {
+    var ziel = (belksCentAus(Number(o.total) || 0) - gutschein) * vorzeichen;
+    if(ziel !== 0){
+      var u2 = belksZahlartUebersetzen(o.payMethod);
+      if(u2.kind === "DebitCard"){
+        kartenBetragCent += ziel;
+      } else {
+        var z2 = { Kind:u2.kind, Amount:belksBetrag(ziel) };
+        if(u2.name) z2.Name = u2.name;
+        zahlungen.push(z2);
+      }
+    }
+  }
+
+  /* Bargeld-Trinkgeld liegt mit in der Schublade. */
+  if(trinkgeld > 0 && !zahltMitKarte){
+    var bar = zahlungen.filter(function(z){ return z.Kind === "Cash"; })[0];
+    if(bar) bar.Amount = belksBetrag(belksCentAus(bar.Amount) + trinkgeld * vorzeichen);
+    else zahlungen.push({ Kind:"Cash", Amount:belksBetrag(trinkgeld * vorzeichen) });
+  }
+
+  /* Ein eingeloester Gutschein ist seit v328 eine Zahlart, nicht ein
+     Abzug vom Umsatz - buchhalterisch die saubere Lesart. */
+  if(gutschein > 0){
+    zahlungen.push({ Kind:"StoredValueCard", Name:"Gutschein", Amount:belksBetrag(gutschein * vorzeichen) });
+    hinweise.push("Eingeloester Gutschein " + belksEuroText(gutschein) + " als Zahlart StoredValueCard.");
+  }
+
+  kartenBetragCent += kartenTrinkgeldCent;
+
+  var urteil = belksBelegPruefen({
+    positionen: positionen, zahlungen: zahlungen,
+    dieseZahlung: kartenBetragCent !== 0
+      ? { betragCent:Math.abs(kartenBetragCent), tipCent:kartenTrinkgeldCent, refund:kartenBetragCent < 0 }
+      : undefined,
+    alsZahlung: kartenBetragCent !== 0
+  });
+
+  return { positionen:positionen, zahlungen:zahlungen, kartenTrinkgeldCent:kartenTrinkgeldCent,
+           kartenBetragCent:kartenBetragCent, urteil:urteil, hinweise:hinweise };
+}
+
+/* ───────── Der Belegschlüssel ─────────
+   Eindeutig je Kasse, FUER IMMER, hoechstens 40 Zeichen, und
+   aufsteigend aus EINER Folge. Steht er nur aus Ziffern, darf er
+   zugleich die gedruckte Belegnummer sein.
+
+   Datum und laufende Nummer, und darueber ein Riegel: die neue
+   Nummer ist immer groesser als die zuletzt vergebene. Ohne diesen
+   Riegel koennte eine zurueckgestellte Uhr - Zeitumstellung,
+   Werksreset, ein Nutzer im Datumsfeld - eine Nummer ein zweites Mal
+   vergeben. Das faellt erst auf, wenn FISPAY den Beleg abweist, und
+   zwar mitten im Geschaeft. */
+var BELKS_SCHLUESSEL_LAGER = "belks_fispay_belegnr";
+function belksBelegSchluessel(){
+  var d = new Date();
+  var zz = function(n){ return (n < 10 ? "0" : "") + n; };
+  var heute = "" + d.getFullYear() + zz(d.getMonth()+1) + zz(d.getDate());
+  var vorschlag = heute + "00001";
+  var letzter = null;
+  try { letzter = window.localStorage.getItem(BELKS_SCHLUESSEL_LAGER); } catch(e){ letzter = null; }
+  var neu;
+  if(letzter && /^\d{13}$/.test(letzter)){
+    if(letzter.slice(0, 8) === heute){
+      neu = String(Number(letzter) + 1);
+    } else if(letzter.slice(0, 8) > heute){
+      /* Die Uhr geht zurueck. Dann zaehlen wir trotzdem weiter -
+         lieber eine Nummer, die nicht zum Datum passt, als eine
+         doppelte. */
+      neu = String(Number(letzter) + 1);
+    } else {
+      neu = vorschlag;
+    }
+  } else {
+    neu = vorschlag;
+  }
+  try { window.localStorage.setItem(BELKS_SCHLUESSEL_LAGER, neu); } catch(e){ }
+  return neu;
+}
+function belksBelegSchluesselGueltig(s){
+  return typeof s === "string" && s.length >= 1 && s.length <= 40;
+}
+function belksSchluesselPruefen(s){
+  if(!belksBelegSchluesselGueltig(s)){
+    throw new Error("Belegschluessel muss 1 bis 40 Zeichen haben: " + String(s));
+  }
+}
+
+/* ───────── Die Nachrichten ───────── */
+var BELKS_FISKAL_VERSION = "DE-1";
+
+function belksStartKoerper(schluessel, zeit, kassierer){
+  belksSchluesselPruefen(schluessel);
+  var k = {
+    SaleData: { SaleTransactionID: { TransactionID:schluessel, TimeStamp:zeit } },
+    FiscalTransactionType: "Start",
+    ProcessType: "Receipt"
+  };
+  if(kassierer) k.SaleData.OperatorID = kassierer;
+  return k;
+}
+
+/* Der FiscalData-Block steht spaeter wortgleich in zwei Nachrichten:
+   im Finish und in einer Kartenzahlung, die den Beleg abschliesst.
+   Deshalb eine Quelle. */
+function belksFiskalDatenBauen(e){
+  var fd = { Version: BELKS_FISKAL_VERSION };
+  if(e.belegNummer !== undefined) fd.ReceiptNumber = e.belegNummer;
+  if(e.belegStart) fd.ReceiptStart = e.belegStart;
+  if(e.ausfall) fd.Outage = { Start:e.ausfall.Start, ReceiptEnd:e.ausfall.ReceiptEnd };
+  if(e.storno) fd.Storno = true;
+  if(e.referenz) fd.Reference = e.referenz;
+  if(e.abrechnungsgruppe && e.abrechnungsgruppe.length) fd.BillingGroup = e.abrechnungsgruppe;
+  if(e.trinkgeldEmpfaenger) fd.TipRecipient = e.trinkgeldEmpfaenger;
+  fd.Items = e.positionen;
+  if(!e.istAuftrag) fd.Payments = e.zahlungen;
+  return fd;
+}
+
+function belksFinishKoerper(e){
+  belksSchluesselPruefen(e.schluessel);
+  var k = {
+    SaleData: { SaleTransactionID: { TransactionID:e.schluessel, TimeStamp:e.zeit } },
+    FiscalTransactionType: "Finish",
+    ProcessType: e.istAuftrag ? "Order" : "Receipt",
+    FiscalData: belksFiskalDatenBauen(e)
+  };
+  if(e.kassierer) k.SaleData.OperatorID = e.kassierer;
+  return k;
+}
+
+function belksCancelKoerper(schluessel, zeit, positionen, kassierer){
+  belksSchluesselPruefen(schluessel);
+  var k = {
+    SaleData: { SaleTransactionID: { TransactionID:schluessel, TimeStamp:zeit } },
+    FiscalTransactionType: "Cancel"
+  };
+  if(kassierer) k.SaleData.OperatorID = kassierer;
+  if(positionen) k.FiscalData = { Version:BELKS_FISKAL_VERSION, Items:positionen };
+  return k;
+}
+
+/* ───────── Eine Nachricht hin und zurück ─────────
+   Baut Kopf und Abfrage, schickt die Bytes durch den Baustein und
+   gibt die gelesene Antwort zurueck. Hier wird NICHT entschieden,
+   was ein Fehler bedeutet - das kommt mit dem Wiederanlauf. */
+window.belksFiskalSenden = async function(saleId, koerper, o){
+  o = o || {};
+  var b = belksFispayBaustein();
+  if(!b) throw new Error("Der FISPAY-Baustein ist in dieser App nicht vorhanden.");
+
+  var kopf = belksKopf("FiscalTransaction", saleId, belksServiceId());
+  var nachricht = { SaleToPOIRequest: { MessageHeader: kopf, FiscalTransactionRequest: koerper } };
+  var bytes = new TextEncoder().encode(JSON.stringify(nachricht));
+
+  var ant = await b.senden({
+    umgebung: (o.umgebung === "produktion") ? "produktion" : "test",
+    saleId: saleId, abfrage: belksAbfrage(kopf),
+    koerper: belksNachB64(bytes), zeitlimitMs: (o.zeitlimitMs || 60000)
+  });
+  if(ant.status !== 200){
+    throw new Error("FISPAY hat mit " + (ant.status || "keiner Antwort") + " geantwortet"
+      + (ant.fehler ? " (" + ant.fehler + ")" : "") + ".");
+  }
+  var roh = JSON.parse(new TextDecoder().decode(belksAusB64(ant.koerper)));
+  var ftr = roh && roh.SaleToPOIResponse && roh.SaleToPOIResponse.FiscalTransactionResponse;
+  if(!ftr) throw new Error("Die Antwort enthält keine FiscalTransactionResponse.");
+  if(!ftr.Response || ftr.Response.Result !== "Success"){
+    throw new Error("FISPAY hat den Vorgang abgelehnt: "
+      + ((ftr.Response && ftr.Response.ErrorCondition) || "ohne Angabe")
+      + ((ftr.Response && ftr.Response.AdditionalResponse) ? " — " + ftr.Response.AdditionalResponse : ""));
+  }
+  return ftr;
+};
+
+/* ───────── Der ganze Weg ─────────
+   Bestellung rein, signierter Beleg raus. Zuerst gerechnet, dann
+   geprueft, und erst dann gesendet - in dieser Reihenfolge, damit
+   ein krummer Beleg gar nicht erst das Haus verlaesst.
+
+   Noch offen und bewusst so: der Start geht unmittelbar vor dem
+   Finish raus. Richtig waere er beim ERSTEN ARTIKEL (FTX-03), also
+   schon beim Bonieren am Tisch. Das anzuschliessen heisst, den
+   Tischablauf anzufassen, und das ist ein eigener Schritt. Bis
+   dahin stehen Beginn und Ende des Vorgangs dicht beieinander - was
+   im Testbetrieb nichts ausmacht, im Echtbetrieb aber nachgeholt
+   werden muss. */
+window.belksFispayBeleg = async function(bestellung, o){
+  o = o || {};
+  var saleId = o.saleId;
+  if(!saleId){
+    var z = window.belksFiskal;
+    saleId = z && z.saleId;
+  }
+  if(!saleId) throw new Error("Erst bei FISPAY anmelden — ohne Anmeldung ist die SaleID unbekannt.");
+
+  var um = belksBestellungUmwandeln(bestellung);
+  if(!um.urteil.gueltig){
+    var erste = um.urteil.fehler[0];
+    throw new Error("Der Beleg geht nicht auf, es wurde nichts gesendet: "
+      + erste.feld + " — " + erste.grund
+      + (um.urteil.fehler.length > 1 ? " (und " + (um.urteil.fehler.length - 1) + " weitere)" : ""));
+  }
+  if(um.kartenBetragCent !== 0){
+    /* Kartenzahlung laeuft ueber den PaymentRequest, nicht ueber
+       FiscalTransaction. Das ist der naechste Schritt; bis dahin
+       lieber klar sagen, dass es noch nicht geht. */
+    throw new Error("Kartenzahlung läuft über das Terminal und ist noch nicht angeschlossen. "
+      + "Bar, Rechnung und Gutschein gehen schon.");
+  }
+
+  var schluessel = o.schluessel || belksBelegSchluessel();
+  var kassierer = (bestellung && bestellung.bediener) || o.bediener || undefined;
+  var beginn = belksJetztRfc3339();
+
+  var start = await window.belksFiskalSenden(saleId, belksStartKoerper(schluessel, beginn, kassierer), o);
+
+  var ende = belksJetztRfc3339();
+  var fertig = await window.belksFiskalSenden(saleId, belksFinishKoerper({
+    schluessel: schluessel, zeit: ende, kassierer: kassierer,
+    belegStart: beginn,
+    positionen: um.positionen, zahlungen: um.zahlungen
+  }), o);
+
+  var fr = fertig.FiscalResult || {};
+  var tse = fr.TSE || {};
+  /* Die Namen links sind die, die der Bondruck und das Protokoll
+     dieser Kasse seit jeher benutzen. Der Beleg soll sich nicht
+     aendern, nur weil die Signatur jetzt von woanders kommt. */
+  var ergebnis = {
+    mode: "fispay",
+    txId: (fertig.POIData && fertig.POIData.POITransactionID && fertig.POIData.POITransactionID.TransactionID) || schluessel,
+    txNumber: tse.TransactionNumber,
+    sigCounter: tse.SignatureCounter,
+    signature: tse.Signature,
+    algorithm: tse.SignatureAlgorithm,
+    serial: tse.SerialNumber,
+    clientId: tse.ClientID,
+    timeStart: tse.StartTime,
+    timeEnd: tse.FinishTime,
+    zeitformat: tse.TimeFormat,
+    publicKey: tse.PublicKey,
+    /* Den QR-Code baut FISPAY, nicht wir. Er ist die amtliche
+       Pruefmoeglichkeit auf dem Bon; selbst zusammengesetzt waere er
+       eine Nachahmung. */
+    qr: fr.QRCode,
+    prozessdaten: fr.ProcessData,
+    belegart: fr.ReceiptType,
+    zustand: fr.State,
+    steuern: fr.TaxTotals || [],
+    zahlungsummen: fr.PaymentTotals || null,
+    offeneBelege: fr.OpenReceipts,
+    tseAusfall: !!fr.TSEOutage,
+    belegSchluessel: schluessel,
+    startZustand: (start.FiscalResult && start.FiscalResult.State) || null,
+    hinweise: um.hinweise
+  };
+  window.belksLetzterBeleg = ergebnis;
+  return ergebnis;
+};
+
+/* ───────── Ein Beleg zum Ausprobieren ─────────
+   Zwei Zeilen, beide Steuersaetze, bar bezahlt. Damit laesst sich
+   der ganze Weg pruefen, ohne einen echten Gast dafuer zu brauchen -
+   und ohne dass ein Fehlversuch in einer echten Rechnung landet. */
+window.belksTestbestellung = function(){
+  return {
+    bonNr: "PROBE",
+    items: [
+      { name:"Probe Pommes", qty:1, finalPrice:4.50, taxRate:"food" },
+      { name:"Probe Cola",   qty:2, finalPrice:3.50, taxRate:"drinks" }
+    ],
+    total: 11.50,
+    payMethod: "Bar",
+    trinkgeld: 0, rabatt: 0,
+    tableId: null
+  };
+};
+
+function FispayBelegBox(props){
+  var _l = React.useState(false), laeuft = _l[0], setLaeuft = _l[1];
+  var _f = React.useState(null),  fehler = _f[0], setFehler = _f[1];
+  var _e = React.useState(null),  erg    = _e[0], setErg    = _e[1];
+
+  function probe(){
+    setLaeuft(true); setFehler(null); setErg(null);
+    window.belksFispayBeleg(window.belksTestbestellung(), { saleId: props && props.saleId })
+      .then(function(r){ setErg(r); setLaeuft(false); })
+      ["catch"](function(e){ setFehler((e && e.message) ? e.message : String(e)); setLaeuft(false); });
+  }
+
+  var zeilen = [];
+  if(erg){
+    zeilen.push("Beleg " + erg.belegSchluessel + " — " + (erg.zustand || "ohne Zustand"));
+    zeilen.push("Vorgang " + erg.txNumber + ", Signaturzähler " + erg.sigCounter);
+    zeilen.push("TSE " + (erg.serial || "").slice(0, 16) + "… / " + (erg.algorithm || "?"));
+    (erg.steuern || []).forEach(function(s){
+      zeilen.push("Steuer " + s.TaxKey + " (" + s.Rate + " %): brutto " + s.Gross
+        + ", netto " + s.Net + ", Steuer " + s.Tax);
+    });
+    if(erg.zahlungsummen){
+      zeilen.push("Bar " + erg.zahlungsummen.Cash + ", unbar " + erg.zahlungsummen.NonCash);
+    }
+    zeilen.push("QR-Code: " + String(erg.qr || "").slice(0, 60) + "…");
+  }
+
+  return /*#__PURE__*/React.createElement("div", { style:{ marginTop:9 } },
+    /*#__PURE__*/React.createElement("button", { onClick:probe, disabled:laeuft,
+      style:{ width:"100%", padding:9, borderRadius:9, border:"1px solid #8d6e63",
+              background:"#efebe9", color:"#4e342e", fontWeight:700, fontSize:12,
+              opacity: laeuft ? 0.6 : 1 } },
+      laeuft ? "Signiert …" : "🧾 Probebeleg signieren (11,50 € bar)"),
+    fehler && /*#__PURE__*/React.createElement("div", {
+      style:{ background:"#ffebee", border:"1px solid #ef9a9a", borderRadius:7, padding:"7px 9px",
+              fontSize:12, color:"#b71c1c", lineHeight:1.5, marginTop:6 } }, fehler),
+    erg && /*#__PURE__*/React.createElement("div", {
+      style:{ background:"#fff", border:"1px solid #c5e1a5", borderRadius:7, padding:"8px 10px",
+              fontSize:12, color:"#33691e", lineHeight:1.6, marginTop:6, wordBreak:"break-word" } },
+      zeilen.map(function(z, i){ return /*#__PURE__*/React.createElement("div", { key:i }, z); })));
 }
 
 /* ═══ v525: "HEUTE AUS" — GELESEN, NIE GESCHRIEBEN ═══
@@ -28713,7 +29507,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v537"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v538"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
