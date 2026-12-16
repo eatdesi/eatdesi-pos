@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v543</title>
+<title>eatDeSi POS v545</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -9904,6 +9904,9 @@ function belksAbschlussKoerper(o){
 }
 
 var BELKS_ABSCHLUSS_LAGER = "belks_fispay_abschluss";
+/* v545: zuletzt geschlossener Geschaeftstag, und der letzte Fehlschlag. */
+var BELKS_LETZTER_TAG_LAGER = "belks_fispay_letzter_tag";
+var BELKS_ABSCHLUSS_FEHLER_LAGER = "belks_fispay_abschluss_fehler";
 
 window.belksFispayAbschluss = async function(o){
   o = o || {};
@@ -9915,11 +9918,14 @@ window.belksFispayAbschluss = async function(o){
   if(!saleId) throw new Error("Erst bei FISPAY anmelden — ohne Anmeldung ist die SaleID unbekannt.");
 
   var art = o.art || "Close";
+  /* v545: Der angefragte Buchungstag wird gemerkt, nicht nur
+     mitgeschickt. FISPAY gibt sein BookingDate in einer eigenen
+     Schreibweise zurueck; zum Vergleichen ("welcher Tag ist noch
+     offen?") taugt nur das, was WIR verlangt haben. */
+  var gewuenschterTag = (art === "Close") ? (o.buchungstag || belksTagKey()) : null;
   var koerper = belksAbschlussKoerper({
     art: art,
-    /* Nur bei "Close" und nur, wenn nicht ausdruecklich etwas
-       anderes verlangt wird. */
-    buchungstag: (art === "Close") ? (o.buchungstag || belksTagKey()) : undefined,
+    buchungstag: gewuenschterTag || undefined,
     nummer: o.nummer,
     kassierer: o.kassierer
   });
@@ -9952,6 +9958,7 @@ window.belksFispayAbschluss = async function(o){
   var d = antwort.DailyClosingResult || {};
   var erg = {
     art: art,
+    angefragterTag: gewuenschterTag,
     nummer: d.ClosingNumber,
     erstellt: d.CreatedAt,
     buchungstag: d.BookingDate,
@@ -9975,6 +9982,12 @@ window.belksFispayAbschluss = async function(o){
      etwas gebucht. */
   if(art === "Close"){
     try { window.localStorage.setItem(BELKS_ABSCHLUSS_LAGER, JSON.stringify(erg)); } catch(e2){ }
+    /* v545: Der zuletzt geschlossene Geschaeftstag - die einzige
+       Angabe, an der das Nachholen erkennt, ob noch etwas fehlt. */
+    if(gewuenschterTag){
+      try { window.localStorage.setItem(BELKS_LETZTER_TAG_LAGER, gewuenschterTag); } catch(e3){ }
+    }
+    try { window.localStorage.removeItem(BELKS_ABSCHLUSS_FEHLER_LAGER); } catch(e4){ }
   }
   window.belksLetzterAbschluss = erg;
   return erg;
@@ -9985,6 +9998,123 @@ window.belksLetzterAbschlussGemerkt = function(){
     var s = window.localStorage.getItem(BELKS_ABSCHLUSS_LAGER);
     return s ? JSON.parse(s) : null;
   } catch(e){ return null; }
+};
+
+/* ═══════════════════════════════════════════════════════════════════
+   v545: DER ABSCHLUSS MUSS AUCH NACHTS LAUFEN
+
+   Bis v544 sass der FISPAY-Abschluss nur im Knopf "Tagesabschluss".
+   Die Kasse schliesst den Tag aber taeglich um 04:00 von selbst, und
+   dieser Nachtlauf ist ein eigener Weg im Programm - er rief den
+   FISPAY-Teil nie. Der Tag waere bei der TSE also nie geschlossen
+   worden, die Belege haetten sich endlos gesammelt.
+
+   Dazu der Stolperstein mit der Uhr: um 04:00 hat der neue
+   Geschaeftstag bereits begonnen. belksTagKey() liefert dann den
+   NEUEN Tag - der Abschluss stuende auf dem falschen Datum. Deshalb
+   gibt der Nachtlauf seinen Buchungstag ausdruecklich mit.
+
+   Und wenn das Geraet um 04:00 aus war? Dann wird nachgeholt - aber
+   nur, wenn genau EIN Geschaeftstag fehlt. Fehlen mehrere, liegen
+   Belege aus mehreren Tagen offen, und ein einziger Abschluss kann
+   sie nicht sauber trennen. Das ist eine Entscheidung ueber
+   steuerliche Daten; die trifft der Wirt, nicht die Kasse.
+   ═══════════════════════════════════════════════════════════════════ */
+
+window.belksLetzterTagGemerkt = function(){
+  try { return window.localStorage.getItem(BELKS_LETZTER_TAG_LAGER) || null; }
+  catch(e){ return null; }
+};
+
+window.belksAbschlussFehlerGemerkt = function(){
+  try {
+    var s = window.localStorage.getItem(BELKS_ABSCHLUSS_FEHLER_LAGER);
+    return s ? JSON.parse(s) : null;
+  } catch(e){ return null; }
+};
+
+/* Der Geschaeftstag VOR dem laufenden. Eine Millisekunde vor dessen
+   Beginn liegt im vorigen - das ist der Tag, der geschlossen gehoert. */
+window.belksVorigerTagKey = function(zeit){
+  var s = belksTagStart(zeit);
+  return belksTagKey(new Date(s.getTime() - 1));
+};
+
+/* Wie viele Kalendertage liegen zwischen zwei Tageskennungen? */
+function belksTageDazwischen(vonKey, bisKey){
+  var a = new Date(String(vonKey) + "T12:00:00");
+  var b = new Date(String(bisKey) + "T12:00:00");
+  if(isNaN(a.getTime()) || isNaN(b.getTime())) return null;
+  return Math.round((b.getTime() - a.getTime()) / 86400000);
+}
+
+/* Schliesst den Tag bei der TSE. Haelt nichts auf und wirft nichts:
+   die beiden unbeaufsichtigten Wege (Nachtlauf, Nachholen) haben
+   niemanden, der einen Fehler lesen koennte. Er wird abgelegt und im
+   FISPAY-Kasten gezeigt. */
+window.belksFispayTagSchliessen = function(buchungstag, woher){
+  if(!window.belksFispayBereit || !window.belksFispayBereit()){
+    return Promise.resolve(null);
+  }
+  return window.belksFispayAbschluss({ art:"Close", buchungstag: buchungstag })
+    .then(function(r){
+      try { console.log("FISPAY-Tagesabschluss Nr. " + r.nummer + " für " + buchungstag
+                        + " (" + (woher || "Hand") + ")"); } catch(e){ }
+      return r;
+    })
+    ["catch"](function(e){
+      try {
+        window.localStorage.setItem(BELKS_ABSCHLUSS_FEHLER_LAGER, JSON.stringify({
+          zeit: new Date().toISOString(),
+          woher: woher || "",
+          buchungstag: buchungstag || null,
+          grund: (e && e.message) || String(e),
+          offeneBelege: (e && e.offeneBelege) || []
+        }));
+      } catch(e2){ }
+      try { console.warn("FISPAY-Tagesabschluss fehlgeschlagen:", e && e.message); } catch(e3){ }
+      return null;
+    });
+};
+
+window.belksAbschlussNachholen = function(){
+  if(!window.belksFispayBereit || !window.belksFispayBereit()){
+    return Promise.resolve({ getan:false, grund:"nicht angemeldet" });
+  }
+  var ziel = window.belksVorigerTagKey();
+  var zuletzt = window.belksLetzterTagGemerkt();
+
+  if(zuletzt && zuletzt >= ziel){
+    return Promise.resolve({ getan:false, grund:"schon geschlossen", bis: zuletzt });
+  }
+  /* Ohne einen einzigen gemerkten Abschluss weiss die Kasse nicht,
+     wie viele Tage offen sind. Der erste Abschluss gehoert in die
+     Hand des Wirts. */
+  if(!zuletzt){
+    return Promise.resolve({ getan:false, grund:"noch nie abgeschlossen", bis: ziel });
+  }
+  var fehlen = belksTageDazwischen(zuletzt, ziel);
+  if(fehlen == null || fehlen > 1){
+    return Promise.resolve({ getan:false, grund:"mehrere Tage offen",
+                             seit: zuletzt, bis: ziel, fehlen: fehlen });
+  }
+
+  return window.belksFispayAbschluss({ art:"Preview" }).then(function(v){
+    if(!v || !v.belege){
+      /* Kein Beleg signiert - es gibt nichts zu schliessen. Trotzdem
+         vormerken, sonst fragt die Kasse bei jedem Start neu. */
+      try { window.localStorage.setItem(BELKS_LETZTER_TAG_LAGER, ziel); } catch(e){ }
+      return { getan:false, grund:"kein Beleg", bis: ziel };
+    }
+    if((v.offeneBelege || []).length){
+      return { getan:false, grund:"Belege offen", offeneBelege: v.offeneBelege };
+    }
+    return window.belksFispayTagSchliessen(ziel, "nachgeholt").then(function(r){
+      return r ? { getan:true, ergebnis:r } : { getan:false, grund:"Abschluss fehlgeschlagen" };
+    });
+  })["catch"](function(e){
+    return { getan:false, grund:(e && e.message) || String(e) };
+  });
 };
 
 window.belksAbschlussTexte = function(e){
@@ -10036,7 +10166,29 @@ function FispayAbschlussBox(){
       laeuft === art ? "läuft …" : text);
   };
 
+  /* v545: Was der Nachtlauf getan oder nicht getan hat. Ohne diese
+     Zeile merkt niemand, dass der Abschluss seit Tagen nicht laeuft -
+     und genau das ist der Fehler, der erst bei der Pruefung auffaellt. */
+  var letzterTag = window.belksLetzterTagGemerkt ? window.belksLetzterTagGemerkt() : null;
+  var fehlschlag = window.belksAbschlussFehlerGemerkt ? window.belksAbschlussFehlerGemerkt() : null;
+  var offenerTag = null;
+  try {
+    var soll = window.belksVorigerTagKey();
+    if(letzterTag && letzterTag < soll) offenerTag = soll;
+    if(!letzterTag) offenerTag = soll;
+  } catch(e){ }
+
   return /*#__PURE__*/React.createElement("div", { style:{ marginTop:9 } },
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:11, color: offenerTag ? "#e65100" : "#2e7d32", marginBottom:5, lineHeight:1.5 } },
+      letzterTag
+        ? ("Zuletzt abgeschlossen: " + letzterTag
+            + (offenerTag ? " — der " + offenerTag + " ist noch offen." : " — nichts offen."))
+        : "Noch kein Tagesabschluss gemacht."),
+    fehlschlag && /*#__PURE__*/React.createElement("div", {
+      style:{ background:"#fff8e1", border:"1px solid #ffcc80", borderRadius:7, padding:"7px 9px",
+              fontSize:11, color:"#e65100", lineHeight:1.5, marginBottom:6 } },
+      "Letzter Versuch (" + (fehlschlag.woher || "?") + ") ist gescheitert: " + fehlschlag.grund),
     /*#__PURE__*/React.createElement("div", { style:{ display:"flex", gap:6 } },
       knopf("Preview", "👁 Vorschau", "#0277bd"),
       knopf("Close", "🔒 Tagesabschluss", "#455a64")),
@@ -10604,6 +10756,13 @@ window.belksSumupRueckweg = function(adresse){
 
   try { window.localStorage.setItem(BELKS_SUMUP_LAGER, JSON.stringify(ergebnis)); } catch(e){ }
   try { window.belksSumupBanner(ergebnis); } catch(e){ }
+  /* v544: und wenn alles passt, bucht die Kasse gleich selbst.
+     Die Pruefungen dafuer stehen in belksAutoBuchenPruefung; hier
+     wird nur angestossen. Scheitert es, bleibt der Balken oben
+     stehen und jemand bucht von Hand. */
+  try {
+    if(window.belksAutoBuchenStarten) window.belksAutoBuchenStarten(ergebnis, {});
+  } catch(e){ }
   return ergebnis;
 };
 
@@ -10680,6 +10839,240 @@ window.belksSumupBanner = function(e){
      schlechtes bleibt stehen, bis jemand es weggetippt hat. */
   if(gut && typeof window.setTimeout === "function"){
     window.setTimeout(function(){ if(kasten.parentNode) kasten.parentNode.removeChild(kasten); }, 12000);
+  }
+  return kasten;
+};
+
+/* ═══════════════════════════════════════════════════════════════════
+   v544: AUTOMATISCH BUCHEN NACH ERFOLGREICHER KARTENZAHLUNG
+   ═══════════════════════════════════════════════════════════════════
+   Ab hier tippt niemand mehr "Bezahlt". Kommt von SumUp ein Erfolg
+   zurueck, bucht und druckt die Kasse von selbst.
+
+   Das ist bequem und zugleich die gefaehrlichste Stelle dieser
+   ganzen Anbindung, denn eine Buchung ist Geld und seit v539 auch
+   eine Signatur in der TSE. Deshalb geschieht es NUR, wenn vier
+   Dinge zugleich stimmen:
+
+   1. SumUp meldet ausdruecklich Erfolg - nicht "unklar", nicht
+      "abgebrochen".
+   2. Die zurueckgegebene Kennung ist DIE, die diese Kasse beim
+      Oeffnen mitgeschickt hat. Eine fremde oder fehlende Kennung
+      genuegt nicht; dann weiss man nicht, zu welcher Rechnung die
+      Antwort gehoert.
+   3. Der Betrag stimmt auf den Cent mit dem ueberein, was geoeffnet
+      wurde.
+   4. Die Antwort ist frisch. Eine Minute ist viel; drei sind die
+      Grenze. Was aelter ist, gehoert zu einem anderen Gast.
+
+   Und selbst dann laeuft eine Uhr von fuenf Sekunden mit einem
+   Abbrechen-Knopf. Nicht aus Misstrauen gegen die Pruefungen,
+   sondern weil der Kellner in dem Moment davorsteht und als
+   Einziger weiss, ob gerade wirklich dieser Tisch dran ist.
+
+   Wie gebucht wird: die Kasse drueckt denselben Knopf, den sonst
+   ein Mensch drueckt. Kein zweiter Weg ins Buchen, keine
+   Abkuerzung an der Fiskalisierung vorbei - alles, was beim Tippen
+   passiert, passiert auch hier, in derselben Reihenfolge.
+   ═══════════════════════════════════════════════════════════════════ */
+
+var BELKS_AUTO_LAGER     = "belks_sumup_autobuchen";
+var BELKS_AUTO_FRIST_MS  = 180000;   /* aelter als drei Minuten: nein */
+var BELKS_AUTO_WARTEN_MS = 5000;     /* so lange kann abgebrochen werden */
+
+window.belksAutoBuchenAn = function(){
+  try { return window.localStorage.getItem(BELKS_AUTO_LAGER) === "ja"; }
+  catch(e){ return false; }
+};
+window.belksAutoBuchenSetzen = function(an){
+  try { window.localStorage.setItem(BELKS_AUTO_LAGER, an ? "ja" : "nein"); } catch(e){ }
+  return !!an;
+};
+
+/* Schon gebucht? Eine Kennung wird genau einmal verbucht. Kaeme
+   dieselbe Antwort zweimal - SumUp wiederholt den Rueckweg, der
+   Kellner tippt auf "zurueck" -, stuende der Tisch sonst zweimal
+   in den Buechern. */
+var BELKS_AUTO_ERLEDIGT = "belks_sumup_autobuchen_erledigt";
+function belksAutoSchonGebucht(kennung){
+  if(!kennung) return false;
+  try {
+    var l = JSON.parse(window.localStorage.getItem(BELKS_AUTO_ERLEDIGT) || "[]");
+    return Array.isArray(l) && l.indexOf(kennung) >= 0;
+  } catch(e){ return false; }
+}
+function belksAutoVermerken(kennung){
+  if(!kennung) return;
+  try {
+    var l = JSON.parse(window.localStorage.getItem(BELKS_AUTO_ERLEDIGT) || "[]");
+    if(!Array.isArray(l)) l = [];
+    l.push(kennung);
+    if(l.length > 50) l = l.slice(-50);
+    window.localStorage.setItem(BELKS_AUTO_ERLEDIGT, JSON.stringify(l));
+  } catch(e){ }
+}
+
+/* ───────── Darf automatisch gebucht werden? ─────────
+   Gibt immer einen Grund zurueck, auch beim Ja. Der Grund steht
+   spaeter im Balken, damit man nicht raten muss, warum die Kasse
+   gebucht hat oder eben nicht. */
+window.belksAutoBuchenPruefung = function(e, jetztMs){
+  var jetzt = (jetztMs != null) ? jetztMs : Date.now();
+  if(!window.belksAutoBuchenAn())      return { ok:false, grund:"Automatisches Buchen ist aus." };
+  if(!e)                                return { ok:false, grund:"Kein Ergebnis." };
+  if(e.status !== "erfolg")             return { ok:false, grund:"SumUp meldet keinen Erfolg." };
+  if(e.passt !== true)                  return { ok:false, grund:"Die Zahlung ist keiner Rechnung sicher zuzuordnen." };
+  if(e.betrag == null)                  return { ok:false, grund:"Kein Betrag zum Vergleichen." };
+  if(jetzt - (e.zeitMs || 0) > BELKS_AUTO_FRIST_MS){
+    return { ok:false, grund:"Die Antwort ist zu alt." };
+  }
+  if(belksAutoSchonGebucht(e.kennung)) return { ok:false, grund:"Diese Zahlung wurde bereits gebucht." };
+  return { ok:true, grund:"Erfolg, Kennung und Betrag stimmen." };
+};
+
+/* ───────── Den Knopf finden, den sonst ein Mensch drueckt ─────────
+   Bewusst ueber den sichtbaren Text und nicht ueber einen
+   eingebauten Haken: so kann es nur das ausloesen, was auch ein
+   Mensch ausloesen koennte. Gibt es den Knopf nicht oder gleich
+   mehrere, wird NICHT geraten. */
+window.belksBuchenKnopf = function(){
+  if(typeof document === "undefined" || !document.querySelectorAll){
+    return { fehler:"keine Anzeige" };
+  }
+  var alle = Array.prototype.slice.call(document.querySelectorAll("button"));
+  function sichtbar(b){
+    if(b.disabled) return false;
+    if(typeof b.offsetParent !== "undefined" && b.offsetParent === null) return false;
+    return true;
+  }
+  function text(b){ return String(b.textContent || "").replace(/\s+/g, " ").trim(); }
+
+  var mitDruck = alle.filter(function(b){ return sichtbar(b) && /Bezahlt und drucken/.test(text(b)); });
+  if(mitDruck.length === 1) return { knopf: mitDruck[0], art: "Bezahlt und drucken" };
+  if(mitDruck.length > 1)   return { fehler: "mehrere Knöpfe „Bezahlt und drucken“" };
+
+  var ohne = alle.filter(function(b){ return sichtbar(b) && /^\W*Bezahlt$/.test(text(b)); });
+  if(ohne.length === 1) return { knopf: ohne[0], art: "Bezahlt" };
+  if(ohne.length > 1)   return { fehler: "mehrere Knöpfe „Bezahlt“" };
+
+  return { fehler: "kein Buchen-Knopf sichtbar" };
+};
+
+/* ───────── Die Uhr mit dem Abbrechen-Knopf ───────── */
+window.belksAutoBuchenLauf = null;
+
+window.belksAutoBuchenStarten = function(e, o){
+  o = o || {};
+  var pruefung = window.belksAutoBuchenPruefung(e, o.jetzt);
+  if(!pruefung.ok) return { gestartet:false, grund: pruefung.grund };
+
+  var ziel = window.belksBuchenKnopf();
+  if(!ziel.knopf){
+    /* Kein Knopf da - etwa weil die Zahlungsmaske gar nicht offen
+       ist. Dann passiert nichts, und der gruene Balken bleibt
+       stehen, damit jemand von Hand bucht. */
+    return { gestartet:false, grund: ziel.fehler };
+  }
+
+  /* Ab hier gilt die Kennung als verbraucht, nicht erst nach dem
+     Klick: kaeme der Rueckweg waehrend der fuenf Sekunden ein
+     zweites Mal, liefen sonst zwei Uhren auf denselben Tisch. */
+  belksAutoVermerken(e.kennung);
+
+  var lauf = { abgebrochen:false, kennung:e.kennung, art:ziel.art, uhr:null, rest:Math.ceil(BELKS_AUTO_WARTEN_MS/1000) };
+  window.belksAutoBuchenLauf = lauf;
+
+  function abbrechen(){
+    lauf.abgebrochen = true;
+    if(lauf.uhr && typeof window.clearTimeout === "function") window.clearTimeout(lauf.uhr);
+    window.belksAutoBuchenBanner({ zustand:"abgebrochen", art:ziel.art });
+  }
+  lauf.abbrechen = abbrechen;
+
+  function tick(){
+    if(lauf.abgebrochen) return;
+    if(lauf.rest > 0){
+      window.belksAutoBuchenBanner({ zustand:"laeuft", rest:lauf.rest, art:ziel.art,
+                                     betrag:e.betrag, txCode:e.txCode, abbrechen:abbrechen });
+      lauf.rest--;
+      if(typeof window.setTimeout === "function") lauf.uhr = window.setTimeout(tick, 1000);
+      return;
+    }
+    /* Jetzt wird gebucht - mit demselben Klick wie von Hand. */
+    try { ziel.knopf.click(); }
+    catch(fehler){
+      window.belksAutoBuchenBanner({ zustand:"gescheitert", grund:(fehler && fehler.message) || "" });
+      return;
+    }
+    window.belksAutoBuchenBanner({ zustand:"gebucht", art:ziel.art, betrag:e.betrag, txCode:e.txCode });
+  }
+
+  tick();
+  return { gestartet:true, art:ziel.art, abbrechen:abbrechen };
+};
+
+/* Sofort buchen, ohne die Uhr abzuwarten - fuer den Pruefstand und
+   fuer den Fall, dass jemand den Lauf von Hand beschleunigen will. */
+window.belksAutoBuchenJetzt = function(){
+  var lauf = window.belksAutoBuchenLauf;
+  if(!lauf || lauf.abgebrochen) return false;
+  lauf.rest = 0;
+  var ziel = window.belksBuchenKnopf();
+  if(!ziel.knopf) return false;
+  try { ziel.knopf.click(); } catch(e){ return false; }
+  window.belksAutoBuchenBanner({ zustand:"gebucht", art: lauf.art });
+  return true;
+};
+
+window.belksAutoBuchenBanner = function(z){
+  if(typeof document === "undefined" || !document.body) return null;
+  var alt = document.getElementById("belks-autobuchen-banner");
+  if(alt && alt.parentNode) alt.parentNode.removeChild(alt);
+
+  var farbe = (z.zustand === "gebucht") ? "#1b5e20"
+            : (z.zustand === "abgebrochen") ? "#455a64"
+            : (z.zustand === "gescheitert") ? "#c62828" : "#2e7d32";
+  var kasten = document.createElement("div");
+  kasten.id = "belks-autobuchen-banner";
+  kasten.style.cssText = "position:fixed;left:8px;right:8px;top:8px;z-index:100000;"
+    + "padding:14px;border-radius:10px;font:700 15px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;"
+    + "box-shadow:0 4px 18px rgba(0,0,0,.3);color:#fff;background:" + farbe;
+
+  var kopf = document.createElement("div");
+  if(z.zustand === "laeuft"){
+    kopf.textContent = "✅ SumUp erfolgreich — wird in " + z.rest + " s gebucht";
+  } else if(z.zustand === "gebucht"){
+    kopf.textContent = "✅ Gebucht (" + (z.art || "") + ")";
+  } else if(z.zustand === "abgebrochen"){
+    kopf.textContent = "Abgebrochen — bitte von Hand buchen";
+  } else {
+    kopf.textContent = "⚠️ Automatisch buchen hat nicht geklappt";
+  }
+  kasten.appendChild(kopf);
+
+  var unten = [];
+  if(z.betrag != null) unten.push(Number(z.betrag).toFixed(2).replace(".", ",") + " €");
+  if(z.txCode) unten.push("Code " + z.txCode);
+  if(z.grund) unten.push(z.grund);
+  if(unten.length){
+    var u = document.createElement("div");
+    u.style.cssText = "font-weight:400;font-size:12px;margin-top:3px;opacity:.95";
+    u.textContent = unten.join(" · ");
+    kasten.appendChild(u);
+  }
+
+  if(z.zustand === "laeuft" && z.abbrechen){
+    var ab = document.createElement("button");
+    ab.textContent = "Abbrechen";
+    ab.style.cssText = "margin-top:9px;padding:9px 18px;border:none;border-radius:8px;"
+      + "background:#fff;color:#1b5e20;font:700 14px inherit";
+    ab.onclick = z.abbrechen;
+    kasten.appendChild(ab);
+  }
+
+  document.body.appendChild(kasten);
+  if(z.zustand === "gebucht" && typeof window.setTimeout === "function"){
+    window.setTimeout(function(){ if(kasten.parentNode) kasten.parentNode.removeChild(kasten); }, 8000);
   }
   return kasten;
 };
@@ -17432,9 +17825,20 @@ function belksExportPaket(orders, bezeichnung, ausgaben){
 function belksTagSichern(orders, tagText, dateiTeil, beiFehler, ausgaben){
   var pk = belksExportPaket(orders, tagText, ausgaben);
   if(!pk.anzahl) return { ok: true, anzahl: 0, weg: 'leer' };
+  /* ═══ v545: EIN RÜCKWEG OHNE GRUND IST KEIN FEHLER ═══
+     belksDateiSpeichern ruft denselben Rueckweg auch im GUTEN Fall -
+     beiFehler(null, pfad), um den Speicherort zu melden. Die
+     Aufrufer hier halten ihn aber fuer einen Fehler: nach einer
+     geglueckten Sicherung wurde der Tag wieder als "noch zu
+     sichern" vorgemerkt, und auf dem Bildschirm stand ein Fenster
+     mit dem Wort "null". Am 16.12. um 20:14 genau so passiert.
+     Der Tag war in Wahrheit geschrieben. */
+  var nurFehler = (typeof beiFehler === 'function')
+    ? function(grund, pfad){ if(grund == null) return; return beiFehler(grund, pfad); }
+    : beiFehler;
   try{
     var weg = belksDateiSpeichern("belks_bestellungen_" + pk.loc + "_" + dateiTeil + ".json",
-                                  JSON.stringify(pk.inhalt, null, 2), beiFehler);
+                                  JSON.stringify(pk.inhalt, null, 2), nurFehler);
     /* v506: Der Z-Bericht zusaetzlich als CSV - zum Ansehen ohne die App,
        fuer Steuerberater und Tabellenkalkulation. Schlaegt das fehl, ist
        die JSON-Datei trotzdem geschrieben; die CSV ist nur die Beilage. */
@@ -21413,7 +21817,14 @@ ${filtered.map((o, i) => {
       color: C.green,
       fontSize: 12
     }
-  }, fmt(rev - netto - tax19), " + ", fmt(tax7))), tax19 > 0 && /*#__PURE__*/React.createElement("div", {
+    /* ═══ v545: HIER STAND ZWEIMAL DIE STEUER ═══
+       rev - netto - tax19 ist tax7, nicht das Netto. Am 16.12. stand
+       deshalb "8,69 EUR + 8,69 EUR" statt "124,11 EUR + 8,69 EUR".
+       Die 19 %-Zeile daneben rechnet das Netto aus den Artikeln, und
+       der gedruckte Finanzamt-Bericht tut es fuer Speisen genauso -
+       diese eine Zeile war die Ausnahme. Jetzt rechnet sie gleich,
+       damit Bildschirm und Ausdruck dasselbe sagen. */
+  }, fmt(filtered.reduce((s, o) => s + (o.items?.filter(i => !isDrink(i)).reduce((ss, i) => ss + i.finalPrice * i.qty / (1 + TAX_FOOD), 0) || 0), 0)), " + ", fmt(tax7))), tax19 > 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       justifyContent: "space-between",
@@ -24713,6 +25124,35 @@ function PrinterSettingsView({
               border: aktiv ? "2px solid #1565c0" : "1.5px solid #ddd",
               background: aktiv ? "#1565c0" : "#fff", color: aktiv ? "#fff" : "#555"}},o[1]);
         })
+      ),
+      /* v544: Automatisch buchen. Steht bewusst DIREKT unter dem
+         Rueckweg, weil es ohne ihn nichts tut - und weil man beides
+         zusammen entscheiden soll. */
+      /*#__PURE__*/React.createElement("div",{style:{marginTop:12,paddingTop:10,borderTop:"1px solid #bbdefb"}},
+        /*#__PURE__*/React.createElement("div",{style:{fontSize:12,fontWeight:700,color:"#1565c0",marginBottom:4}},
+          "Nach erfolgreicher Kartenzahlung automatisch buchen"),
+        /*#__PURE__*/React.createElement("div",{style:{fontSize:11,color:"#777",marginBottom:7,lineHeight:1.5}},
+          "Meldet SumUp Erfolg und stimmen Kennung und Betrag, drückt die Kasse selbst auf „Bezahlt und drucken“ – nach fünf Sekunden, die sich abbrechen lassen. Braucht den Rückweg „App-Adresse“."),
+        /*#__PURE__*/React.createElement("div",{style:{display:"flex",gap:6}},
+          [["ja","✅ Automatisch"],["nein","Von Hand buchen"]].map(function(o){
+            var an='nein'; try{ an = (localStorage.getItem('belks_sumup_autobuchen')==='ja') ? 'ja' : 'nein'; }catch(e){}
+            var aktiv = an===o[0];
+            return /*#__PURE__*/React.createElement("button",{key:o[0],
+              onClick:function(){
+                var weg='aus'; try{ weg = localStorage.getItem('eatdesi_sumup_rueckweg')||'aus'; }catch(e){}
+                if(o[0]==='ja' && weg!=='app'){
+                  window.alert("Dafür muss der Rückweg oben auf „App-Adresse“ stehen.\n\nOhne Rückweg erfährt die Kasse nie, ob die Zahlung geklappt hat – dann kann sie auch nichts automatisch buchen.");
+                  return;
+                }
+                try{ localStorage.setItem('belks_sumup_autobuchen',o[0]); }catch(e){}
+                window.alert(o[0]==='ja'
+                  ? "✅ Die Kasse bucht künftig selbst.\n\nJetzt einmal mit „Test 1,00 €“ prüfen: nach der Zahlung läuft eine Uhr von fünf Sekunden, die sich abbrechen lässt."
+                  : "Es wird wieder von Hand gebucht."); },
+              style:{flex:1,padding:"9px 6px",borderRadius:8,fontSize:11.5,fontWeight:700,cursor:"pointer",fontFamily:"inherit",
+                border: aktiv ? "2px solid #2e7d32" : "1.5px solid #ddd",
+                background: aktiv ? "#2e7d32" : "#fff", color: aktiv ? "#fff" : "#555"}},o[1]);
+          })
+        )
       )
     )
   ),
@@ -30444,7 +30884,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v543"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v545"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -31205,6 +31645,23 @@ function App() {
           console.log('v424: Tisch-Abgleich auf den neuen Weg umgestellt');
         }
       } catch (e) {}
+      /* ═══ v545: DEN TAG AUCH BEI DER TSE SCHLIESSEN ═══
+         Hier fehlte der FISPAY-Abschluss ganz - er sass nur im Knopf
+         doAbschluss, und den drueckt um 04:00 niemand.
+
+         Der Buchungstag wird ausdruecklich mitgegeben: um 04:00 hat
+         der neue Geschaeftstag schon begonnen, belksTagKey() wuerde
+         also den falschen Tag liefern. yKey ist der Tag, der gerade
+         zu Ende gegangen ist - genau der gehoert auf den Abschluss.
+
+         Laeuft nebenher. Das Archivieren und das Leeren der Liste
+         duerfen nicht an einer Leitung haengen. */
+      try {
+        if (window.belksFispayTagSchliessen) {
+          window.belksFispayTagSchliessen(belksDeZuIso(yKey), 'Nachtlauf 04:00');
+        }
+      } catch (e) { console.warn('FISPAY-Tagesabschluss im Nachtlauf nicht gestartet:', e); }
+
       setCompletedOrders([]);
       setExpenses([]);
       LS.set("eatdesi_last_autoclose", todayKey);
@@ -31214,6 +31671,35 @@ function App() {
     const interval = setInterval(checkAutoClose, 60000); // check every minute
     return () => clearInterval(interval);
   }, [completedOrders, expenses]);
+  /* ═══ v545: ABSCHLUSS NACHHOLEN, WENN DAS GERÄT UM 04:00 AUS WAR ═══
+     Der Nachtlauf braucht ein eingeschaltetes Gerät. War es aus, ist
+     der Tag bei der TSE offen geblieben. Dieser Weg holt ihn nach -
+     aber nur, wenn genau ein Geschäftstag fehlt (siehe
+     belksAbschlussNachholen). Der erste Lauf kommt verzögert, damit
+     die Anmeldung bei FISPAY vorher durch ist; danach alle 30
+     Minuten, falls die Leitung beim ersten Versuch weg war. */
+  React.useEffect(() => {
+    var gestoppt = false;
+    var lauf = function () {
+      if (gestoppt || !window.belksAbschlussNachholen) return;
+      try {
+        window.belksAbschlussNachholen().then(function (r) {
+          if (gestoppt || !r) return;
+          try {
+            window.localStorage.setItem('belks_fispay_nachholen',
+              JSON.stringify({ zeit: new Date().toISOString(), ergebnis: r }));
+          } catch (e) {}
+          if (r.getan) console.log('FISPAY: Tagesabschluss nachgeholt für', r.ergebnis && r.ergebnis.angefragterTag);
+          else if (r.grund === 'mehrere Tage offen')
+            console.warn('FISPAY: ' + r.fehlen + ' Geschäftstage ohne Abschluss (' + r.seit + ' bis ' + r.bis + ') — bitte von Hand abschließen.');
+        });
+      } catch (e) { console.warn('FISPAY-Nachholen nicht gestartet:', e); }
+    };
+    var ersterLauf = setTimeout(lauf, 90000);
+    var takt = setInterval(lauf, 30 * 60000);
+    return function () { gestoppt = true; clearTimeout(ersterLauf); clearInterval(takt); };
+  }, []);
+
   /* v447: Hier stand der Zaehler, der sich aus der eigenen Liste die
      naechste Nummer ausrechnete - und auf zwei Geraeten dieselbe lieferte.
      Schluessel kommen jetzt aus belksNeueTaId(), sichtbare Nummern aus der
@@ -32075,7 +32561,19 @@ function App() {
     const _items = [{ id: 0, nr: "GS", name: "Gutschein " + g.code, qty: 1, finalPrice: g.betrag, _gutschein: true }];
     let _tse = null;
     try {
-      _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: g.betrag, payMethod: zahlart, items: _items, tableId: null });
+      /* ═══ v545: DIE MARKE MUSS MIT AN DIE TSE ═══
+         Die Marke gutscheinVerkauf stand bisher nur an der Buchung,
+         die DANACH abgelegt wird - nicht an dem Objekt, das zum
+         Signieren geht. Dadurch nahm belksBestellungUmwandeln den
+         normalen Zweig: der Gutschein wurde als Umsatz mit 7 %
+         signiert, obwohl auf dem Bon "kein Umsatzsteuerausweis
+         § 3 Abs. 15 UStG" steht. Am 16.12. waren so 1,64 EUR Steuer
+         in der TSE, die es nicht gibt.
+         Ein Mehrzweckgutschein wird erst beim Einloesen versteuert;
+         beim Verkauf gehoert er als MultiPurposeVoucherSale auf den
+         neutralen Schluessel 5. */
+      _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: g.betrag, payMethod: zahlart, items: _items, tableId: null,
+                                          gutscheinVerkauf: true, gutscheinCode: g.code });
     } catch (e) { console.warn("TSE Signatur Fehler (Gutschein-Verkauf):", e); }
     setCompletedOrders(p => [...p, {
       items: _items, time: new Date(), tableId: null, label: "Gutschein " + g.code,
@@ -32847,22 +33345,13 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
        Abschluss laeuft auch automatisch um 04:00, und um die Zeit
        liest niemand einen Hinweis - er stuende nur am naechsten
        Morgen im Weg. Nachsehen kann man ihn im FISPAY-Kasten. */
+    /* v545: Derselbe Weg wie im Nachtlauf. Der Buchungstag ist hier
+       der laufende Geschaeftstag - ein Abschluss von Hand wird
+       abends oder nachts vor 04:00 gemacht, und dann ist der
+       laufende Tag genau der, der zu Ende geht. */
     try {
-      if (window.belksFispayBereit && window.belksFispayBereit()) {
-        window.belksFispayAbschluss({ art: 'Close' })
-          .then(function (r) {
-            console.log('FISPAY-Tagesabschluss Nr. ' + r.nummer + ' für ' + r.buchungstag);
-          })
-          ["catch"](function (e) {
-            console.warn('FISPAY-Tagesabschluss fehlgeschlagen:', e && e.message);
-            try {
-              window.localStorage.setItem('belks_fispay_abschluss_fehler', JSON.stringify({
-                zeit: new Date().toISOString(),
-                grund: (e && e.message) || String(e),
-                offeneBelege: (e && e.offeneBelege) || []
-              }));
-            } catch (e2) {}
-          });
+      if (window.belksFispayTagSchliessen) {
+        window.belksFispayTagSchliessen(undefined, 'Hand');   // undefined = laufender Geschäftstag
       }
     } catch (e) { console.warn('FISPAY-Tagesabschluss nicht gestartet:', e); }
 
