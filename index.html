@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v538</title>
+<title>eatDeSi POS v543</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8852,7 +8852,11 @@ function FispayLoginBox(props){
     /* v538: signieren kann nur, wer angemeldet ist UND ein aktives
        Fiskalprofil hat. Ohne das weist FISPAY jeden Beleg ab, und
        der Knopf waere eine Einladung zu einem Fehlschlag. */
-    befund && befund.profilAktiv && /*#__PURE__*/React.createElement(FispayBelegBox, { saleId: props.saleId }));
+    befund && befund.profilAktiv && /*#__PURE__*/React.createElement(FispayBelegBox, { saleId: props.saleId }),
+    befund && befund.profilAktiv && /*#__PURE__*/React.createElement(FispayAbschlussBox, null),
+    befund && befund.profilAktiv && /*#__PURE__*/React.createElement(FispaySchalterBox, null),
+    /* v541: der Ausgang zeigt sich nur, wenn etwas haengt. */
+    /*#__PURE__*/React.createElement(FispayAusgangBox, null));
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -9389,7 +9393,7 @@ function belksZahlartUebersetzen(m){
   return { kind:"NonCash", name:(m || "Unbekannt") };
 }
 
-function belksBestellungUmwandeln(o){
+function belksBestellungUmwandeln(o, opts){
   o = o || {};
   var hinweise = [], positionen = [], id = 1;
   var vorzeichen = o.storniert ? -1 : 1;
@@ -9460,13 +9464,26 @@ function belksBestellungUmwandeln(o){
     ? det.some(function(d){ return String(d.method || "").toLowerCase() === "karte"; })
     : String(o.payMethod || "").toLowerCase() === "karte";
 
+  /* v542: Wessen Terminal? Daran haengt alles Weitere.
+
+     Betreibt FISPAY das Terminal, fuehrt es die Kartenzahlung SELBST
+     aus und setzt dabei auch das Trinkgeld. Dann darf die Kasse
+     beides nicht mitschicken - es zaehlte doppelt.
+
+     Ist es unser eigenes Terminal (und das ist es, solange im
+     Portal keines zugeordnet ist), sieht FISPAY von der Zahlung
+     nichts. Dann gehoert sie als Zahlungszeile in den Beleg, wie
+     Bargeld auch: FTX-08 verlangt im Abschluss "jede Zahlung, die
+     nicht ueber dieses POI-System lief". Die TSE fuehrt die Zahlung
+     ja nicht aus, sie zeichnet nur auf, womit bezahlt wurde. */
+  var ueberFispay = !!(opts && opts.fispayTerminal);
+  var zahlungAmTerminal = zahltMitKarte && ueberFispay;
+
   var kartenTrinkgeldCent = 0;
   if(trinkgeld > 0){
-    if(zahltMitKarte){
-      /* Karten-Trinkgeld setzt das Terminal selbst als Zeile ein.
-         Schicken wir es auch, zaehlt es doppelt. */
+    if(zahlungAmTerminal){
       kartenTrinkgeldCent = trinkgeld;
-      hinweise.push("Trinkgeld " + belksEuroText(trinkgeld) + " geht an das Terminal, nicht als Position.");
+      hinweise.push("Trinkgeld " + belksEuroText(trinkgeld) + " geht an das FISPAY-Terminal, nicht als Position.");
     } else {
       positionen.push({ ItemID:id++, ProductLabel:"Trinkgeld",
         Quantity:vorzeichen, UnitPrice:belksBetrag(trinkgeld), ItemAmount:belksBetrag(trinkgeld * vorzeichen),
@@ -9480,7 +9497,7 @@ function belksBestellungUmwandeln(o){
       var c = belksCentAus(Number(d.amount) || 0) * vorzeichen;
       if(c === 0) return;
       var u = belksZahlartUebersetzen(d.method);
-      if(u.kind === "DebitCard"){ kartenBetragCent += c; return; }
+      if(u.kind === "DebitCard" && ueberFispay){ kartenBetragCent += c; return; }
       var z = { Kind:u.kind, Amount:belksBetrag(c) };
       if(u.name) z.Name = u.name;
       zahlungen.push(z);
@@ -9489,7 +9506,7 @@ function belksBestellungUmwandeln(o){
     var ziel = (belksCentAus(Number(o.total) || 0) - gutschein) * vorzeichen;
     if(ziel !== 0){
       var u2 = belksZahlartUebersetzen(o.payMethod);
-      if(u2.kind === "DebitCard"){
+      if(u2.kind === "DebitCard" && ueberFispay){
         kartenBetragCent += ziel;
       } else {
         var z2 = { Kind:u2.kind, Amount:belksBetrag(ziel) };
@@ -9499,11 +9516,18 @@ function belksBestellungUmwandeln(o){
     }
   }
 
-  /* Bargeld-Trinkgeld liegt mit in der Schublade. */
-  if(trinkgeld > 0 && !zahltMitKarte){
-    var bar = zahlungen.filter(function(z){ return z.Kind === "Cash"; })[0];
-    if(bar) bar.Amount = belksBetrag(belksCentAus(bar.Amount) + trinkgeld * vorzeichen);
-    else zahlungen.push({ Kind:"Cash", Amount:belksBetrag(trinkgeld * vorzeichen) });
+  /* Das Trinkgeld liegt dort, wo der Gast es gelassen hat: in der
+     Schublade oder auf der Karte. Es steht als Position im Beleg,
+     also muss es auch in der Zahlung stecken - sonst geht die
+     Belegsumme um genau diesen Betrag nicht auf.
+
+     Die Ausnahme ist das FISPAY-Terminal: dort ist es weder Position
+     noch unsere Zahlung. */
+  if(trinkgeld > 0 && !zahlungAmTerminal){
+    var zielArt = zahltMitKarte ? "DebitCard" : "Cash";
+    var treffer = zahlungen.filter(function(z){ return z.Kind === zielArt; })[0];
+    if(treffer) treffer.Amount = belksBetrag(belksCentAus(treffer.Amount) + trinkgeld * vorzeichen);
+    else zahlungen.push({ Kind:zielArt, Amount:belksBetrag(trinkgeld * vorzeichen) });
   }
 
   /* Ein eingeloester Gutschein ist seit v328 eine Zahlart, nicht ein
@@ -9631,14 +9655,21 @@ function belksCancelKoerper(schluessel, zeit, positionen, kassierer){
    Baut Kopf und Abfrage, schickt die Bytes durch den Baustein und
    gibt die gelesene Antwort zurueck. Hier wird NICHT entschieden,
    was ein Fehler bedeutet - das kommt mit dem Wiederanlauf. */
-window.belksFiskalSenden = async function(saleId, koerper, o){
+window.belksSenden = async function(saleId, kategorie, koerper, o){
   o = o || {};
   var b = belksFispayBaustein();
   if(!b) throw new Error("Der FISPAY-Baustein ist in dieser App nicht vorhanden.");
 
-  var kopf = belksKopf("FiscalTransaction", saleId, belksServiceId());
-  var nachricht = { SaleToPOIRequest: { MessageHeader: kopf, FiscalTransactionRequest: koerper } };
-  var bytes = new TextEncoder().encode(JSON.stringify(nachricht));
+  /* v541: Die ServiceID darf von aussen kommen. Der Wiederanlauf
+     legt den Eintrag im Ausgang an, BEVOR gesendet wird - dafuer
+     muss er die Kennung vorher kennen. Wer sie hier erzeugen liesse,
+     verloere bei einem Absturz mitten im Senden die einzige
+     Moeglichkeit, spaeter nach dem Ausgang zu fragen. */
+  var kopf = belksKopf(kategorie, saleId, o.serviceId || belksServiceId());
+  var anfrage = {};
+  anfrage[kategorie + "Request"] = koerper;
+  anfrage.MessageHeader = kopf;
+  var bytes = new TextEncoder().encode(JSON.stringify({ SaleToPOIRequest: anfrage }));
 
   var ant = await b.senden({
     umgebung: (o.umgebung === "produktion") ? "produktion" : "test",
@@ -9646,18 +9677,37 @@ window.belksFiskalSenden = async function(saleId, koerper, o){
     koerper: belksNachB64(bytes), zeitlimitMs: (o.zeitlimitMs || 60000)
   });
   if(ant.status !== 200){
-    throw new Error("FISPAY hat mit " + (ant.status || "keiner Antwort") + " geantwortet"
+    var netz = new Error("FISPAY hat mit " + (ant.status || "keiner Antwort") + " geantwortet"
       + (ant.fehler ? " (" + ant.fehler + ")" : "") + ".");
+    netz.status = ant.status || 0;
+    netz.serviceId = kopf.ServiceID;
+    /* Ohne gelesene Antwort ist OFFEN, ob FISPAY die Nachricht
+       verarbeitet hat. Das muss die aufrufende Stelle wissen - sonst
+       schickt sie dieselbe Buchung ein zweites Mal. */
+    netz.ungewiss = true;
+    throw netz;
   }
   var roh = JSON.parse(new TextDecoder().decode(belksAusB64(ant.koerper)));
-  var ftr = roh && roh.SaleToPOIResponse && roh.SaleToPOIResponse.FiscalTransactionResponse;
-  if(!ftr) throw new Error("Die Antwort enthält keine FiscalTransactionResponse.");
-  if(!ftr.Response || ftr.Response.Result !== "Success"){
-    throw new Error("FISPAY hat den Vorgang abgelehnt: "
-      + ((ftr.Response && ftr.Response.ErrorCondition) || "ohne Angabe")
-      + ((ftr.Response && ftr.Response.AdditionalResponse) ? " — " + ftr.Response.AdditionalResponse : ""));
+  var antwort = roh && roh.SaleToPOIResponse && roh.SaleToPOIResponse[kategorie + "Response"];
+  if(!antwort) throw new Error("Die Antwort enthält keine " + kategorie + "Response.");
+  if(!antwort.Response || antwort.Response.Result !== "Success"){
+    var abgelehnt = new Error("FISPAY hat den Vorgang abgelehnt: "
+      + ((antwort.Response && antwort.Response.ErrorCondition) || "ohne Angabe")
+      + ((antwort.Response && antwort.Response.AdditionalResponse) ? " — " + antwort.Response.AdditionalResponse : ""));
+    abgelehnt.antwort = antwort;
+    abgelehnt.bedingung = (antwort.Response && antwort.Response.ErrorCondition) || null;
+    abgelehnt.serviceId = kopf.ServiceID;
+    /* Eine gelesene Ablehnung ist eindeutig: nichts gebucht. */
+    abgelehnt.ungewiss = false;
+    throw abgelehnt;
   }
-  return ftr;
+  return antwort;
+};
+
+/* Der Weg fuer Belege. Steht als eigener Name da, weil der
+   Wiederanlauf spaeter nach der Kategorie unterscheidet. */
+window.belksFiskalSenden = function(saleId, koerper, o){
+  return window.belksSenden(saleId, "FiscalTransaction", koerper, o);
 };
 
 /* ───────── Der ganze Weg ─────────
@@ -9681,7 +9731,13 @@ window.belksFispayBeleg = async function(bestellung, o){
   }
   if(!saleId) throw new Error("Erst bei FISPAY anmelden — ohne Anmeldung ist die SaleID unbekannt.");
 
-  var um = belksBestellungUmwandeln(bestellung);
+  /* v542: Hat FISPAY ein Terminal zugeordnet? Das sagt die
+     Anmeldung. Ohne Terminal laeuft die Kartenzahlung auf unserem
+     eigenen Geraet, und dann ist sie einfach eine Zahlungszeile. */
+  var z2 = window.belksFiskal;
+  var fispayTerminal = !!(z2 && Array.isArray(z2.terminals) && z2.terminals.length);
+
+  var um = belksBestellungUmwandeln(bestellung, { fispayTerminal: fispayTerminal });
   if(!um.urteil.gueltig){
     var erste = um.urteil.fehler[0];
     throw new Error("Der Beleg geht nicht auf, es wurde nichts gesendet: "
@@ -9689,25 +9745,63 @@ window.belksFispayBeleg = async function(bestellung, o){
       + (um.urteil.fehler.length > 1 ? " (und " + (um.urteil.fehler.length - 1) + " weitere)" : ""));
   }
   if(um.kartenBetragCent !== 0){
-    /* Kartenzahlung laeuft ueber den PaymentRequest, nicht ueber
-       FiscalTransaction. Das ist der naechste Schritt; bis dahin
-       lieber klar sagen, dass es noch nicht geht. */
-    throw new Error("Kartenzahlung läuft über das Terminal und ist noch nicht angeschlossen. "
-      + "Bar, Rechnung und Gutschein gehen schon.");
+    /* Hierher kommt man nur noch mit einem FISPAY-Terminal. Dann
+       schliesst ein PaymentRequest mit Fiskaldaten den Beleg, und
+       der ist noch nicht gebaut. Mit eigenem Terminal steht die
+       Karte dagegen als Zahlungszeile im Beleg und laeuft durch. */
+    throw new Error("Für dieses Kassensystem ist ein FISPAY-Terminal zugeordnet. "
+      + "Damit läuft die Kartenzahlung über das Terminal, und dieser Weg ist noch nicht gebaut.");
   }
 
   var schluessel = o.schluessel || belksBelegSchluessel();
   var kassierer = (bestellung && bestellung.bediener) || o.bediener || undefined;
   var beginn = belksJetztRfc3339();
 
-  var start = await window.belksFiskalSenden(saleId, belksStartKoerper(schluessel, beginn, kassierer), o);
+  /* v541: Jede Nachricht wird im Ausgang vermerkt, BEVOR sie
+     losgeht. Bleibt die Antwort aus, weiss die Kasse spaeter noch,
+     wonach sie fragen muss - sonst waere der Beleg weg und niemand
+     wuesste, ob er gebucht ist.
+
+     Das Vermerken geschieht auch dann, wenn gleich darauf alles
+     glatt geht; der Eintrag wird dann sofort wieder als erledigt
+     markiert. Ein Eintrag zu viel kostet nichts, ein fehlender
+     kostet einen Beleg. */
+  async function schritt(art, koerper, zeit){
+    var sid = belksServiceId();
+    window.belksAusgangMerken({
+      serviceId: sid, kategorie: "FiscalTransaction", saleId: saleId,
+      beleg: schluessel, art: art, zustand: "offen",
+      erstelltMs: Date.now(), gesendetMs: Date.now(), versuche: 0
+    });
+    try {
+      var antwort = await window.belksFiskalSenden(saleId, koerper, Object.assign({}, o, { serviceId: sid }));
+      window.belksAusgangSetzen(sid, { zustand: "fertig", geklaertMs: Date.now() });
+      return antwort;
+    } catch(e){
+      if(e && e.ungewiss){
+        /* Offen lassen. Der Takt fragt nach, und bis dahin darf
+           niemand denselben Beleg noch einmal schicken. */
+        window.belksAusgangSetzen(sid, {
+          versuche: 1, ersterFehlerMs: Date.now(), zuletztMs: Date.now(),
+          notiz: "Keine Antwort: " + ((e && e.message) || "")
+        });
+        e.belegOffen = schluessel;
+      } else {
+        window.belksAusgangSetzen(sid, { zustand: "abgelehnt", geklaertMs: Date.now(),
+          notiz: (e && e.message) || "" });
+      }
+      throw e;
+    }
+  }
+
+  var start = await schritt("Start", belksStartKoerper(schluessel, beginn, kassierer), beginn);
 
   var ende = belksJetztRfc3339();
-  var fertig = await window.belksFiskalSenden(saleId, belksFinishKoerper({
+  var fertig = await schritt("Finish", belksFinishKoerper({
     schluessel: schluessel, zeit: ende, kassierer: kassierer,
     belegStart: beginn,
     positionen: um.positionen, zahlungen: um.zahlungen
-  }), o);
+  }), ende);
 
   var fr = fertig.FiscalResult || {};
   var tse = fr.TSE || {};
@@ -9764,6 +9858,306 @@ window.belksTestbestellung = function(){
   };
 };
 
+/* ═══════════════════════════════════════════════════════════════════
+   v540: DER TAGESABSCHLUSS
+   ═══════════════════════════════════════════════════════════════════
+   Am Ende des Geschaeftstages muss die TSE wissen, dass er zu Ende
+   ist. Sie vergibt dann eine Abschlussnummer, die aufsteigend und
+   unwiederholbar ist, und rechnet die Umsaetze und Zahlungen des
+   Zeitraums zusammen. Dieselbe Nummer steht spaeter im Fiskalexport
+   und bei der naechsten Anmeldung.
+
+   Drei Arten:
+   - "Preview" rechnet nur vor und BUCHT NICHTS. Damit laesst sich
+     gefahrlos nachsehen, ob noch Belege offen sind.
+   - "Close" schliesst den Tag.
+   - "Previous" holt einen frueheren Abschluss zurueck.
+
+   Der haeufigste Grund fuer eine Ablehnung: ein Beleg ist noch
+   offen. FISPAY nennt dann dessen Schluessel. Diese Kasse raeumt
+   das NICHT von selbst auf - einen fremden Beleg stillschweigend
+   abzubrechen, waere ein Eingriff in Geld, das jemandem gehoert.
+   Sie zeigt, welche es sind.
+
+   Der Buchungstag kommt aus belksTagKey(): der Geschaeftstag dieser
+   Kasse endet um 04:00. Ein Abschluss um 02:30 gehoert damit zum
+   VORTAG - genau dafuer gibt es BookingDate. Ohne das Feld schriebe
+   die TSE den Umsatz des Abends auf den naechsten Tag.
+   ═══════════════════════════════════════════════════════════════════ */
+
+var BELKS_ABSCHLUSS_ARTEN = ["Close", "Preview", "Previous"];
+
+function belksAbschlussKoerper(o){
+  o = o || {};
+  var art = o.art || "Close";
+  if(BELKS_ABSCHLUSS_ARTEN.indexOf(art) < 0){
+    throw new Error("Unbekannte Abschlussart: " + art);
+  }
+  var k = { DailyClosingType: art };
+  /* BookingDate gibt es nur bei "Close", ClosingNumber nur bei
+     "Previous". Beides an der falschen Stelle waere ein
+     Formatfehler. */
+  if(art === "Close" && o.buchungstag) k.BookingDate = o.buchungstag;
+  if(art === "Previous" && o.nummer != null) k.ClosingNumber = o.nummer;
+  if(o.kassierer) k.OperatorID = String(o.kassierer).slice(0, 50);
+  return k;
+}
+
+var BELKS_ABSCHLUSS_LAGER = "belks_fispay_abschluss";
+
+window.belksFispayAbschluss = async function(o){
+  o = o || {};
+  var saleId = o.saleId;
+  if(!saleId){
+    var z = window.belksFiskal;
+    saleId = z && z.saleId;
+  }
+  if(!saleId) throw new Error("Erst bei FISPAY anmelden — ohne Anmeldung ist die SaleID unbekannt.");
+
+  var art = o.art || "Close";
+  var koerper = belksAbschlussKoerper({
+    art: art,
+    /* Nur bei "Close" und nur, wenn nicht ausdruecklich etwas
+       anderes verlangt wird. */
+    buchungstag: (art === "Close") ? (o.buchungstag || belksTagKey()) : undefined,
+    nummer: o.nummer,
+    kassierer: o.kassierer
+  });
+
+  var antwort;
+  try {
+    antwort = await window.belksSenden(saleId, "DailyClosing", koerper, o);
+  } catch(e){
+    /* Offene Belege sind kein Fehler der Kasse, sondern eine
+       Arbeitsanweisung: diese Belege schliessen oder abbrechen,
+       dann neu versuchen. Deshalb kommen die Schluessel mit. */
+    var r = e && e.antwort && e.antwort.Response;
+    var dcr = e && e.antwort && e.antwort.DailyClosingResult;
+    if(r && (r.Code === "ReceiptsOpen" || (dcr && dcr.OpenReceipts && dcr.OpenReceipts.length))){
+      var offen = (dcr && dcr.OpenReceipts) || (r && r.OpenReceipts) || [];
+      var fehler = new Error("Der Tagesabschluss geht nicht, solange " + offen.length
+        + " Beleg(e) offen sind: " + offen.join(", ") + ".");
+      fehler.offeneBelege = offen;
+      fehler.bedingung = r.ErrorCondition || "NotAllowed";
+      throw fehler;
+    }
+    if(r && r.Code === "Busy"){
+      var besetzt = new Error("FISPAY führt gerade selbst einen Abschluss aus. In einer Minute noch einmal versuchen.");
+      besetzt.spaeterNochmal = true;
+      throw besetzt;
+    }
+    throw e;
+  }
+
+  var d = antwort.DailyClosingResult || {};
+  var erg = {
+    art: art,
+    nummer: d.ClosingNumber,
+    erstellt: d.CreatedAt,
+    buchungstag: d.BookingDate,
+    ausloeser: d.Trigger,
+    belege: d.ReceiptCount,
+    ersteId: d.FirstTransactionID,
+    letzteId: d.LastTransactionID,
+    abgebrochene: d.AbortedReceipts || [],
+    umsaetze: d.BusinessCaseTotals || [],
+    zahlungen: d.PaymentTotals || null,
+    gesamt: d.TotalPayments,
+    bargeld: d.TotalCash,
+    bargeldJeWaehrung: d.CashTotals || [],
+    ausfaelle: d.TSEOutages || [],
+    offeneBelege: d.OpenReceipts || [],
+    stammdatenOffen: !!d.PendingMasterDataChange,
+    zeitpunkt: new Date().toISOString()
+  };
+  /* Nur ein echter Abschluss wird gemerkt. Eine Vorschau bucht
+     nichts und darf deshalb auch nicht so aussehen, als haette sie
+     etwas gebucht. */
+  if(art === "Close"){
+    try { window.localStorage.setItem(BELKS_ABSCHLUSS_LAGER, JSON.stringify(erg)); } catch(e2){ }
+  }
+  window.belksLetzterAbschluss = erg;
+  return erg;
+};
+
+window.belksLetzterAbschlussGemerkt = function(){
+  try {
+    var s = window.localStorage.getItem(BELKS_ABSCHLUSS_LAGER);
+    return s ? JSON.parse(s) : null;
+  } catch(e){ return null; }
+};
+
+window.belksAbschlussTexte = function(e){
+  if(!e) return [];
+  var t = [];
+  if(e.art === "Preview"){
+    t.push(e.offeneBelege.length
+      ? "Vorschau: " + e.offeneBelege.length + " Beleg(e) noch offen — " + e.offeneBelege.join(", ")
+      : "Vorschau: kein Beleg mehr offen, der Abschluss kann laufen.");
+  } else {
+    t.push("Abschluss Nr. " + e.nummer + (e.buchungstag ? " für den " + e.buchungstag : "") + ".");
+  }
+  if(e.belege != null) t.push(e.belege + " Belege" + (e.ersteId ? " (" + e.ersteId + " bis " + e.letzteId + ")" : "") + ".");
+  if(e.gesamt != null) t.push("Zahlungen gesamt " + e.gesamt + (e.bargeld != null ? ", davon bar " + e.bargeld : "") + ".");
+  (e.umsaetze || []).forEach(function(u){
+    t.push("Umsatz " + (u.BusinessCaseType || "?")
+      + (u.TaxKey != null ? " / Schlüssel " + u.TaxKey : "")
+      + ": brutto " + u.Gross + ", Steuer " + u.Tax + ".");
+  });
+  if((e.abgebrochene || []).length) t.push(e.abgebrochene.length + " abgebrochene Belege.");
+  if((e.ausfaelle || []).length){
+    var laufend = e.ausfaelle.filter(function(a){ return !a.End; }).length;
+    t.push(e.ausfaelle.length + " TSE-Ausfall/Ausfälle im Zeitraum"
+      + (laufend ? ", davon " + laufend + " noch andauernd" : "") + ".");
+  }
+  if(e.stammdatenOffen) t.push("Eine Stammdatenänderung wartet auf den nächsten Abschluss.");
+  return t;
+};
+
+function FispayAbschlussBox(){
+  var _l = React.useState(null), laeuft = _l[0], setLaeuft = _l[1];
+  var _f = React.useState(null), fehler = _f[0], setFehler = _f[1];
+  var _e = React.useState(null), erg    = _e[0], setErg    = _e[1];
+
+  function los(art){
+    setLaeuft(art); setFehler(null); setErg(null);
+    window.belksFispayAbschluss({ art: art })
+      .then(function(r){ setErg(r); setLaeuft(null); })
+      ["catch"](function(e){ setFehler((e && e.message) ? e.message : String(e)); setLaeuft(null); });
+  }
+
+  var knopf = function(art, text, farbe){
+    return /*#__PURE__*/React.createElement("button", {
+      onClick: function(){ los(art); }, disabled: !!laeuft,
+      style:{ flex:1, padding:"8px 6px", borderRadius:8, border:"1px solid " + farbe,
+              background: art === "Close" ? farbe : "transparent",
+              color: art === "Close" ? "#fff" : farbe,
+              fontSize:11, fontWeight:700, opacity: laeuft ? 0.6 : 1 } },
+      laeuft === art ? "läuft …" : text);
+  };
+
+  return /*#__PURE__*/React.createElement("div", { style:{ marginTop:9 } },
+    /*#__PURE__*/React.createElement("div", { style:{ display:"flex", gap:6 } },
+      knopf("Preview", "👁 Vorschau", "#0277bd"),
+      knopf("Close", "🔒 Tagesabschluss", "#455a64")),
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:10, color:"#78909c", marginTop:4, lineHeight:1.45 } },
+      "Die Vorschau bucht nichts — sie zeigt nur, ob noch Belege offen sind."),
+    fehler && /*#__PURE__*/React.createElement("div", {
+      style:{ background:"#ffebee", border:"1px solid #ef9a9a", borderRadius:7, padding:"7px 9px",
+              fontSize:12, color:"#b71c1c", lineHeight:1.5, marginTop:6 } }, fehler),
+    erg && /*#__PURE__*/React.createElement("div", {
+      style:{ background:"#fff", border:"1px solid #b0bec5", borderRadius:7, padding:"8px 10px",
+              fontSize:12, color:"#37474f", lineHeight:1.6, marginTop:6, wordBreak:"break-word" } },
+      window.belksAbschlussTexte(erg).map(function(z, i){
+        return /*#__PURE__*/React.createElement("div", { key:i }, z);
+      })));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   v539: DER SCHALTER — WANN DIE ECHTE KASSE ÜBER FISPAY SIGNIERT
+   ═══════════════════════════════════════════════════════════════════
+   Bis hierher signiert nur der Probeknopf. Jetzt soll es die Kasse
+   selbst tun - aber nicht ueberall und nicht auf einmal. Dieselbe
+   Datei laeuft in Bad Wildungen, in Felsberg und im Test Cafe. Ein
+   Umschalten fuer alle waere ein Versuch am lebenden Betrieb.
+
+   Deshalb ein Schalter, der AUS beginnt und je Geraet gilt. Steht er
+   aus, bleibt alles, wie es war. Steht er an, geht jeder Beleg
+   dieses Geraets durch die TSE.
+
+   Was der Schalter NICHT kann: eine Kartenzahlung. Die laeuft ueber
+   das Terminal und eine andere Nachricht. Sie wird deshalb gar nicht
+   erst an FISPAY geschickt - sonst wuerde jede Kartenzahlung als
+   TSE-Ausfall auf dem Bon stehen, und das waere eine Luege auf einem
+   Dokument, das das Finanzamt liest. */
+var BELKS_SIGNIEREN_LAGER = "belks_fispay_signieren";
+window.belksFispaySignierenAn = function(){
+  try { return window.localStorage.getItem(BELKS_SIGNIEREN_LAGER) === "ja"; }
+  catch(e){ return false; }
+};
+window.belksFispaySignierenSetzen = function(an){
+  try { window.localStorage.setItem(BELKS_SIGNIEREN_LAGER, an ? "ja" : "nein"); } catch(e){ }
+  return !!an;
+};
+
+function belksIstKartenzahlung(o){
+  if(!o) return false;
+  var d = o.splitDetails;
+  if(Array.isArray(d) && d.length){
+    return d.some(function(x){ return String(x && x.method || "").toLowerCase() === "karte"; });
+  }
+  return String(o.payMethod || "").toLowerCase() === "karte";
+}
+
+/* Warum es (nicht) geht - in einem Satz, den man dem Gast nicht
+   zeigt, aber im Protokoll lesen kann. */
+window.belksFispayGrund = function(order){
+  if(!window.belksFispaySignierenAn()) return "Schalter aus";
+  if(!belksFispayBaustein())           return "kein FISPAY-Baustein in dieser App";
+  var z = window.belksFiskal;
+  if(!z || !z.saleId)                  return "nicht angemeldet";
+  if(!z.profilAktiv)                   return "kein aktives Fiskalprofil";
+  /* v542: Eine Kartenzahlung ist nur dann ein Hindernis, wenn FISPAY
+     das Terminal betreibt - dann fuehrt es die Zahlung selbst aus
+     und der Beleg wird anders geschlossen. Auf unserem eigenen
+     Terminal ist die Karte nur eine Zahlungszeile wie Bargeld. */
+  if(order && belksIstKartenzahlung(order)
+     && Array.isArray(z.terminals) && z.terminals.length){
+    return "Kartenzahlung läuft über das zugeordnete FISPAY-Terminal";
+  }
+  return null;
+};
+window.belksFispayBereit = function(order){
+  return window.belksFispayGrund(order) === null;
+};
+
+/* Der QR-Code als Bild. Der Text dafuer kommt von FISPAY; wir malen
+   ihn nur. Geht es nicht - fehlende Bibliothek, zu lange Zeichen -,
+   wird kein Bild gedruckt, aber der Beleg trotzdem. Ein Bon ohne
+   QR-Bild ist unschoen; ein Bon, der wegen eines QR-Fehlers gar
+   nicht kommt, haelt den Gast an der Kasse fest. */
+window.belksQrBild = async function(text){
+  if(!text) return null;
+  try {
+    if(typeof QRCode === "undefined" || !QRCode.toDataURL) return null;
+    return await QRCode.toDataURL(String(text), { margin:1, width:260, errorCorrectionLevel:"M" });
+  } catch(e){
+    try { console.warn("QR-Bild nicht erzeugt:", e && e.message); } catch(ignoriert){ }
+    return null;
+  }
+};
+
+function FispaySchalterBox(props){
+  var _a = React.useState(window.belksFispaySignierenAn()), an = _a[0], setAn = _a[1];
+  function um(){
+    var neu = !an;
+    window.belksFispaySignierenSetzen(neu);
+    setAn(neu);
+    if(props && props.geaendert) props.geaendert(neu);
+  }
+  return /*#__PURE__*/React.createElement("div", {
+    style:{ marginTop:9, background: an ? "#e8f5e9" : "#fafafa",
+            border:"1px solid " + (an ? "#a5d6a7" : "#e0e0e0"),
+            borderRadius:8, padding:"8px 10px" } },
+    /*#__PURE__*/React.createElement("div", {
+      style:{ display:"flex", alignItems:"center", gap:9 } },
+      /*#__PURE__*/React.createElement("button", { onClick:um,
+        style:{ width:46, height:26, borderRadius:13, border:"none", flexShrink:0,
+                background: an ? "#2e7d32" : "#bdbdbd", position:"relative", cursor:"pointer" } },
+        /*#__PURE__*/React.createElement("span", {
+          style:{ position:"absolute", top:3, left: an ? 23 : 3, width:20, height:20,
+                  borderRadius:10, background:"#fff" } })),
+      /*#__PURE__*/React.createElement("div", { style:{ fontSize:12, fontWeight:700,
+        color: an ? "#1b5e20" : "#616161" } },
+        an ? "Belege dieses Geräts gehen an die TSE" : "Belege werden noch nicht an die TSE geschickt")),
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:10, color:"#607d8b", marginTop:5, lineHeight:1.5 } },
+      an ? "Jede Barzahlung wird signiert und trägt die TSE-Angaben auf dem Bon. "
+         + "Kartenzahlungen laufen weiter wie bisher — das Terminal fehlt noch."
+         : "Der Schalter gilt nur für dieses Gerät. Solange er aus ist, bleibt alles wie bisher."));
+}
+
 function FispayBelegBox(props){
   var _l = React.useState(false), laeuft = _l[0], setLaeuft = _l[1];
   var _f = React.useState(null),  fehler = _f[0], setFehler = _f[1];
@@ -9805,6 +10199,490 @@ function FispayBelegBox(props){
               fontSize:12, color:"#33691e", lineHeight:1.6, marginTop:6, wordBreak:"break-word" } },
       zeilen.map(function(z, i){ return /*#__PURE__*/React.createElement("div", { key:i }, z); })));
 }
+
+/* ═══════════════════════════════════════════════════════════════════
+   v541: DER WIEDERANLAUF — WENN DIE ANTWORT AUSBLEIBT
+   ═══════════════════════════════════════════════════════════════════
+   Der gefaehrlichste Zustand einer Kassenanbindung ist nicht der
+   Fehler. Es ist das Schweigen.
+
+   Kommt auf einen Beleg eine Ablehnung, ist die Lage klar: nichts
+   gebucht, nichts signiert, man kann es noch einmal versuchen. Bleibt
+   die Antwort dagegen AUS - WLAN weg, Tablet aus, Leitung tot -, dann
+   weiss die Kasse nicht, ob FISPAY den Beleg verarbeitet hat oder
+   nicht. Wer dann einfach neu sendet, bucht womoeglich zweimal. Wer
+   aufgibt, verliert einen signierten Beleg, den das Finanzamt in der
+   Kassennachschau erwartet.
+
+   Also wird gefragt statt geraten: TransactionStatus nennt die
+   gesuchte ServiceID und bekommt die urspruengliche Antwort
+   zurueck. Dafuer muss die Kennung aufgehoben werden, BEVOR gesendet
+   wird - ein Absturz mitten im Senden darf sie nicht mitnehmen.
+   Deshalb liegt der Ausgang im Speicher des Geraets und nicht nur im
+   Arbeitsspeicher.
+
+   Die Fristen stammen aus der Doku, nicht aus dem Bauch:
+   120 s auf eine Antwort warten, danach alle 5 s nachfragen; ein
+   Vorgang, der bei FISPAY noch laeuft, wird stuendlich geprueft;
+   "nicht gefunden" gilt erst nach 24 Stunden als endgueltig, und
+   nach 48 Stunden ist das Journal abgelaufen - dann hilft kein
+   Fragen mehr.
+   ═══════════════════════════════════════════════════════════════════ */
+
+var BELKS_AUSGANG_LAGER       = "belks_fispay_ausgang";
+var BELKS_ANTWORT_FRIST_MS    = 120000;      /* so lange darf FISPAY schweigen */
+var BELKS_FRAGE_TAKT_MS       = 5000;        /* danach: alle 5 s nachfassen */
+var BELKS_PENDING_TAKT_MS     = 3600000;     /* laeuft noch: stuendlich */
+var BELKS_NOTFOUND_FRIST_MS   = 24 * 3600000;
+var BELKS_JOURNAL_FRIST_MS    = 48 * 3600000;
+var BELKS_AUSFALL_SCHWELLE_MS = 120000;      /* ab wann es ein Ausfall ist */
+var BELKS_AUSFALL_VERSUCHE    = 3;
+var BELKS_AUSGANG_MAX         = 200;         /* der Speicher ist nicht unendlich */
+
+window.belksAusgangListe = function(){
+  try {
+    var s = window.localStorage.getItem(BELKS_AUSGANG_LAGER);
+    var l = s ? JSON.parse(s) : [];
+    return Array.isArray(l) ? l : [];
+  } catch(e){ return []; }
+};
+function belksAusgangSchreiben(liste){
+  /* Erledigtes faellt zuerst heraus, Offenes nie - lieber eine
+     volle Liste als ein verlorener Beleg. */
+  var l = liste;
+  if(l.length > BELKS_AUSGANG_MAX){
+    var offen = l.filter(function(e){ return e.zustand === "offen"; });
+    var rest  = l.filter(function(e){ return e.zustand !== "offen"; });
+    l = offen.concat(rest.slice(-Math.max(0, BELKS_AUSGANG_MAX - offen.length)));
+  }
+  try { window.localStorage.setItem(BELKS_AUSGANG_LAGER, JSON.stringify(l)); } catch(e){ }
+  return l;
+}
+window.belksAusgangMerken = function(eintrag){
+  var l = window.belksAusgangListe();
+  var i = -1;
+  for(var k = 0; k < l.length; k++){ if(l[k].serviceId === eintrag.serviceId){ i = k; break; } }
+  if(i >= 0) l[i] = Object.assign({}, l[i], eintrag);
+  else l.push(eintrag);
+  belksAusgangSchreiben(l);
+  return eintrag;
+};
+window.belksAusgangOffene = function(){
+  return window.belksAusgangListe().filter(function(e){ return e.zustand === "offen"; });
+};
+window.belksAusgangSetzen = function(serviceId, aenderung){
+  var l = window.belksAusgangListe();
+  for(var i = 0; i < l.length; i++){
+    if(l[i].serviceId === serviceId){ l[i] = Object.assign({}, l[i], aenderung); break; }
+  }
+  belksAusgangSchreiben(l);
+};
+
+/* ───────── Die Frage nach einer verlorenen Antwort (TXS-03) ─────────
+   Sie traegt eine EIGENE, NEUE ServiceID; die gesuchte steht in der
+   Referenz. Wer die gesuchte in den Kopf schreibt, bekommt
+   "ServiceID reused with different content" - und weiss danach noch
+   weniger als vorher. */
+function belksStatusKoerper(e){
+  var referenz = { MessageCategory: e.kategorie, ServiceID: e.serviceId, SaleID: e.saleId };
+  if(e.poiId) referenz.POIID = e.poiId;
+  return { MessageReference: referenz };
+}
+
+/* Die wiederholte Nachricht steckt eine Ebene tiefer. "Gefunden"
+   heisst NICHT "gebucht": TransactionStatus meldet Erfolg, sobald
+   FISPAY den Vorgang kennt. Wie er ausging, steht erst in der
+   wiederholten Antwort. Das zu verwechseln, waere der teuerste
+   Fehler dieses ganzen Teils. */
+function belksInneresUrteil(statusAntwort, kategorie, saleId){
+  var w = statusAntwort && statusAntwort.RepeatedMessageResponse;
+  if(!w) return { art:"unlesbar", grund:"keine wiederholte Nachricht in der Antwort" };
+  var kopf = w.MessageHeader;
+  if(kopf && kopf.MessageCategory && kopf.MessageCategory !== kategorie){
+    return { art:"unlesbar", grund:"wiederholte Nachricht hat Kategorie " + kopf.MessageCategory };
+  }
+  if(kopf && kopf.SaleID && kopf.SaleID !== saleId){
+    return { art:"unlesbar", grund:"wiederholte Nachricht gehört zu einer anderen SaleID" };
+  }
+  var innen = w[kategorie + "Response"];
+  if(!innen || !innen.Response){
+    return { art:"unlesbar", grund:"die wiederholte Nachricht enthält keine Antwort" };
+  }
+  if(innen.Response.Result === "Success") return { art:"erledigt", antwort: innen };
+  return { art:"abgelehnt", bedingung: innen.Response.ErrorCondition || "ohne Angabe", antwort: innen };
+}
+
+/* Wann der naechste Versuch faellig ist. */
+function belksNaechsterTakt(e, jetzt){
+  var ab = (e.gesendetMs != null) ? e.gesendetMs
+         : ((e.erstelltMs != null) ? e.erstelltMs : jetzt);
+  var seitSendung = jetzt - ab;
+  if(seitSendung < BELKS_ANTWORT_FRIST_MS) return ab + BELKS_ANTWORT_FRIST_MS;
+  if(e.laeuftNoch) return jetzt + BELKS_PENDING_TAKT_MS;
+  return jetzt + BELKS_FRAGE_TAKT_MS;
+}
+
+/* ───────── Einmal nachfassen ─────────
+   Gibt zurueck, was aus dem Eintrag geworden ist. Aendert ihn im
+   Ausgang gleich mit, damit ein Absturz zwischen Antwort und
+   Auswertung nichts verliert. */
+window.belksNachfassen = async function(e, o){
+  o = o || {};
+  var jetzt = (o.jetzt != null) ? o.jetzt : Date.now();
+  var antwort;
+  try {
+    antwort = await window.belksSenden(e.saleId, "TransactionStatus", belksStatusKoerper(e), o);
+  } catch(fehler){
+    var r = fehler && fehler.antwort && fehler.antwort.Response;
+    var bedingung = (r && r.ErrorCondition) || null;
+
+    if(bedingung === "NotFound"){
+      /* Nicht gefunden heisst frueh: FISPAY hat die Nachricht nie
+         gesehen, sie ist also NICHT gebucht - der Beleg darf neu
+         geschickt werden. Spaet heisst es: das Journal ist abgelaufen
+         und wir werden es nie erfahren. Die Grenze ist 24 Stunden. */
+      /* Null ist ein gueltiger Zeitstempel. Eine Wahrheitspruefung
+         wuerde ihn verwerfen und das Alter auf 0 setzen - der
+         Vorgang waere dann fuer immer "jung" und wuerde nie als
+         verloren erkannt. */
+      var seit = (e.erstSendungMs != null) ? e.erstSendungMs
+               : ((e.erstelltMs != null) ? e.erstelltMs : jetzt);
+      var alter = jetzt - seit;
+      if(alter < BELKS_NOTFOUND_FRIST_MS){
+        window.belksAusgangSetzen(e.serviceId, { zustand:"nie_angekommen", geklaertMs: jetzt,
+          notiz:"FISPAY kennt die Nachricht nicht — sie ist nicht gebucht." });
+        return { art:"nie_angekommen" };
+      }
+      window.belksAusgangSetzen(e.serviceId, { zustand:"verloren", geklaertMs: jetzt,
+        notiz:"Nach " + Math.round(alter/3600000) + " h nicht auffindbar — Journal abgelaufen." });
+      return { art:"verloren" };
+    }
+
+    /* Keine Antwort auf die Frage selbst: es bleibt offen. */
+    window.belksAusgangSetzen(e.serviceId, {
+      versuche: (e.versuche || 0) + 1,
+      zuletztMs: jetzt,
+      faelligMs: belksNaechsterTakt(e, jetzt),
+      ersterFehlerMs: e.ersterFehlerMs || jetzt,
+      notiz: "Nachfrage ohne Antwort: " + ((fehler && fehler.message) || "")
+    });
+    return { art:"offen", grund:(fehler && fehler.message) || "" };
+  }
+
+  /* FISPAY kennt den Vorgang. Jetzt erst zaehlt, wie er ausging. */
+  var urteil = belksInneresUrteil(antwort, e.kategorie, e.saleId);
+  if(urteil.art === "erledigt"){
+    window.belksAusgangSetzen(e.serviceId, { zustand:"fertig", geklaertMs: jetzt,
+      notiz:"Nachträglich geklärt: war bereits gebucht." });
+    return { art:"erledigt", antwort: urteil.antwort };
+  }
+  if(urteil.art === "abgelehnt"){
+    window.belksAusgangSetzen(e.serviceId, { zustand:"abgelehnt", geklaertMs: jetzt,
+      notiz:"Nachträglich geklärt: abgelehnt (" + urteil.bedingung + ")." });
+    return { art:"abgelehnt", bedingung: urteil.bedingung, antwort: urteil.antwort };
+  }
+  /* Unlesbar: NICHT als erledigt verbuchen. Lieber weiter fragen. */
+  window.belksAusgangSetzen(e.serviceId, {
+    versuche: (e.versuche || 0) + 1, zuletztMs: jetzt,
+    faelligMs: belksNaechsterTakt(e, jetzt), notiz: urteil.grund
+  });
+  return { art:"offen", grund: urteil.grund };
+};
+
+/* ───────── Ein Durchgang ─────────
+   Nimmt jeden faelligen offenen Eintrag und fasst nach. Mehr nicht:
+   er bucht nichts neu und entscheidet nichts ueber Geld. */
+window.belksWiederanlaufTakt = async function(o){
+  o = o || {};
+  var jetzt = (o.jetzt != null) ? o.jetzt : Date.now();
+  var offen = window.belksAusgangOffene();
+  var erledigt = 0, weiterOffen = 0;
+  for(var i = 0; i < offen.length; i++){
+    var e = offen[i];
+    if(e.faelligMs && e.faelligMs > jetzt) { weiterOffen++; continue; }
+    var ab = (e.gesendetMs != null) ? e.gesendetMs
+           : ((e.erstelltMs != null) ? e.erstelltMs : jetzt);
+    if(e.faelligMs == null && (jetzt - ab) < BELKS_ANTWORT_FRIST_MS){
+      weiterOffen++; continue;
+    }
+    var erg;
+    try { erg = await window.belksNachfassen(e, { jetzt: jetzt }); }
+    catch(x){ erg = { art:"offen", grund:(x && x.message) || "" }; }
+    if(erg.art === "offen") weiterOffen++; else erledigt++;
+  }
+  return { geprueft: offen.length, geklaert: erledigt, offen: weiterOffen };
+};
+
+/* ───────── Liegt ein echter Ausfall vor? (CONN-46/47) ─────────
+   Ein unsignierter Beleg ist nur erlaubt, wenn die TSE nachweislich
+   nicht erreichbar ist - nicht, wenn das Tablet kurz kein WLAN hat.
+   Der Unterschied: ein echter Ausfall DAUERT AN und trifft JEDEN
+   Versuch. Deshalb zwei Bedingungen zugleich, Zeit und Anzahl. */
+window.belksAusfallLage = function(jetzt){
+  jetzt = (jetzt != null) ? jetzt : Date.now();
+  var offen = window.belksAusgangOffene();
+  if(!offen.length) return { ausfall:false, grund:"Kein offener Vorgang." };
+  var aeltester = null;
+  var versuche = 0;
+  offen.forEach(function(e){
+    versuche += (e.versuche || 0);
+    var f = (e.ersterFehlerMs != null) ? e.ersterFehlerMs
+          : ((e.gesendetMs != null) ? e.gesendetMs : e.erstelltMs);
+    if(f != null && (aeltester === null || f < aeltester)) aeltester = f;
+  });
+  if(aeltester === null) return { ausfall:false, grund:"Noch kein Fehlversuch." };
+  var dauer = jetzt - aeltester;
+  if(dauer < BELKS_AUSFALL_SCHWELLE_MS){
+    return { ausfall:false, seitMs:dauer, versuche:versuche,
+             grund:"Erst " + Math.round(dauer/1000) + " s ohne Antwort." };
+  }
+  if(versuche < BELKS_AUSFALL_VERSUCHE){
+    return { ausfall:false, seitMs:dauer, versuche:versuche,
+             grund:"Erst " + versuche + " Fehlversuche." };
+  }
+  return { ausfall:true, seitMs:dauer, versuche:versuche, seit:new Date(aeltester).toISOString(),
+           grund:"Seit " + Math.round(dauer/60000) + " Minuten keine Antwort, " + versuche + " Versuche." };
+};
+
+function FispayAusgangBox(){
+  var _o = React.useState(window.belksAusgangOffene()), offen = _o[0], setOffen = _o[1];
+  var _l = React.useState(false), laeuft = _l[0], setLaeuft = _l[1];
+  var _m = React.useState(null),  meldung = _m[0], setMeldung = _m[1];
+
+  function nachfassen(){
+    setLaeuft(true); setMeldung(null);
+    window.belksWiederanlaufTakt({ jetzt: Date.now() + BELKS_ANTWORT_FRIST_MS })
+      .then(function(r){
+        setMeldung(r.geklaert + " geklärt, " + r.offen + " weiter offen.");
+        setOffen(window.belksAusgangOffene()); setLaeuft(false);
+      })
+      ["catch"](function(e){
+        setMeldung("Nachfassen gescheitert: " + ((e && e.message) || e)); setLaeuft(false);
+      });
+  }
+
+  if(!offen.length && !meldung) return null;
+
+  return /*#__PURE__*/React.createElement("div", {
+    style:{ marginTop:9, background:"#fff3e0", border:"1px solid #ffb74d",
+            borderRadius:8, padding:"8px 10px" } },
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:12, fontWeight:700, color:"#e65100", marginBottom:4 } },
+      offen.length ? ("⏳ " + offen.length + " Vorgang/Vorgänge ohne Antwort")
+                   : "⏳ Ausgang"),
+    offen.slice(0, 5).map(function(e, i){
+      return /*#__PURE__*/React.createElement("div", { key:i,
+        style:{ fontSize:11, color:"#6d4c41", lineHeight:1.5, wordBreak:"break-word" } },
+        (e.beleg || e.kategorie) + " · " + (e.versuche || 0) + " Versuche"
+        + (e.notiz ? " · " + e.notiz : ""));
+    }),
+    /*#__PURE__*/React.createElement("button", { onClick:nachfassen, disabled:laeuft,
+      style:{ marginTop:6, padding:"6px 10px", borderRadius:7, border:"1px solid #ef6c00",
+              background:"transparent", color:"#e65100", fontSize:11, fontWeight:700 } },
+      laeuft ? "Fragt nach …" : "Jetzt nachfassen"),
+    meldung && /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:11, color:"#6d4c41", marginTop:5 } }, meldung));
+}
+
+/* Der Takt laeuft, solange die Kasse offen ist. Im Pruefstand gibt
+   es kein setInterval - dort wird belksWiederanlaufTakt direkt
+   gerufen, was ohnehin die ehrlichere Pruefung ist. */
+if(typeof window.setInterval === "function" && !window.belksTaktLaeuft){
+  window.belksTaktLaeuft = true;
+  window.setInterval(function(){
+    try {
+      if(window.belksAusgangOffene().length) window.belksWiederanlaufTakt();
+    } catch(e){ }
+  }, BELKS_FRAGE_TAKT_MS);
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   v543: DER RÜCKWEG VON SUMUP
+   ═══════════════════════════════════════════════════════════════════
+   Bisher weiss die Kasse von einer Kartenzahlung nur, dass jemand
+   auf "Bezahlt" getippt hat. Ob SumUp die Zahlung angenommen oder
+   abgelehnt hat, erfaehrt sie nicht. Solange der Beleg nur gedruckt
+   wurde, war das ein Buchhaltungsproblem. Seit er SIGNIERT wird, ist
+   es mehr: eine Kartenzahlung, die es nie gab, steht dann
+   unaenderlich in der TSE und laesst sich nur noch mit einem
+   Storno-Beleg geradeziehen.
+
+   SumUp gibt das Ergebnis beim Zuruecksprung mit:
+     smp-status      success | failed | invalidstate
+     smp-tx-code     die Vorgangsnummer bei SumUp
+     smp-message     Klartext
+     foreign-tx-id   die Kennung, die WIR mitgeschickt haben
+
+   Die letzte ist die wichtigste: ohne sie weiss man zwar, dass
+   IRGENDEINE Zahlung geklappt hat, aber nicht, zu welcher Rechnung
+   sie gehoert. Deshalb bekommt jeder Aufruf eine eigene Kennung.
+
+   Damit der Rueckweg ankommt, muss die App ihr eigenes Schema
+   anmelden - das steht im Manifest und ist ein APK-Bau. Bis dahin
+   bleibt alles beim Alten; dieser Teil schadet nicht und tut nur
+   dann etwas, wenn tatsaechlich ein Rueckweg eintrifft.
+
+   Was dieser Teil NICHT tut: er blockiert nichts. Ein harter Riegel
+   waere hier falsch - bei einer alten SumUp-App oder einem
+   abgebrochenen Rueckweg stuende sonst das Lokal. Er zeigt, und zwar
+   unuebersehbar.
+   ═══════════════════════════════════════════════════════════════════ */
+
+var BELKS_SUMUP_LAGER  = "belks_sumup_letzter";
+var BELKS_SUMUP_OFFEN  = "belks_sumup_offen";
+var BELKS_SUMUP_FRIST_MS = 15 * 60 * 1000;   /* so lange gilt ein Ergebnis als frisch */
+
+function belksSumupKennung(){
+  var d = new Date();
+  var zz = function(n){ return (n < 10 ? "0" : "") + n; };
+  return "belks-" + d.getFullYear() + zz(d.getMonth()+1) + zz(d.getDate())
+       + "-" + zz(d.getHours()) + zz(d.getMinutes()) + zz(d.getSeconds())
+       + "-" + Math.floor(Math.random() * 9000 + 1000);
+}
+
+/* Was gerade bei SumUp liegt: Betrag, Kennung, Zeitpunkt. */
+window.belksSumupOffenSetzen = function(eintrag){
+  try { window.localStorage.setItem(BELKS_SUMUP_OFFEN, JSON.stringify(eintrag)); } catch(e){ }
+  return eintrag;
+};
+window.belksSumupOffen = function(){
+  try {
+    var s = window.localStorage.getItem(BELKS_SUMUP_OFFEN);
+    return s ? JSON.parse(s) : null;
+  } catch(e){ return null; }
+};
+window.belksSumupLetzter = function(){
+  try {
+    var s = window.localStorage.getItem(BELKS_SUMUP_LAGER);
+    return s ? JSON.parse(s) : null;
+  } catch(e){ return null; }
+};
+
+/* ───────── Den Rückweg lesen ─────────
+   Nimmt die ganze Adresse, die SumUp aufgerufen hat. Alles, was
+   nicht gelesen werden kann, fuehrt zu einem Ergebnis "unklar" -
+   nie zu "erfolgreich". Im Zweifel soll der Mensch hinsehen. */
+window.belksSumupRueckweg = function(adresse){
+  var felder = {};
+  try {
+    var s = String(adresse || "");
+    var i = s.indexOf("?");
+    if(i >= 0){
+      s.slice(i + 1).split("&").forEach(function(teil){
+        var p = teil.split("=");
+        if(p[0]) felder[decodeURIComponent(p[0])] = decodeURIComponent((p[1] || "").replace(/\+/g, " "));
+      });
+    }
+  } catch(e){ }
+
+  var status = String(felder["smp-status"] || "").toLowerCase();
+  var ergebnis = {
+    status: (status === "success") ? "erfolg" : (status === "failed" ? "fehlgeschlagen" : "unklar"),
+    rohStatus: status || null,
+    txCode: felder["smp-tx-code"] || null,
+    meldung: felder["smp-message"] || null,
+    grund: felder["smp-failure-cause"] || null,
+    kennung: felder["foreign-tx-id"] || null,
+    zeit: new Date().toISOString(),
+    zeitMs: Date.now()
+  };
+
+  var offen = window.belksSumupOffen();
+  if(offen && ergebnis.kennung && offen.kennung && ergebnis.kennung === offen.kennung){
+    ergebnis.betrag = offen.betrag;
+    ergebnis.titel = offen.titel;
+    ergebnis.passt = true;
+  } else if(offen && !ergebnis.kennung){
+    /* Aeltere SumUp-Fassungen schicken die eigene Kennung nicht
+       zurueck. Dann wird der zuletzt geoeffnete Betrag angenommen -
+       aber ausdruecklich als unsicher gekennzeichnet, damit sich
+       niemand darauf verlaesst. */
+    ergebnis.betrag = offen.betrag;
+    ergebnis.titel = offen.titel;
+    ergebnis.passt = false;
+  }
+
+  try { window.localStorage.setItem(BELKS_SUMUP_LAGER, JSON.stringify(ergebnis)); } catch(e){ }
+  try { window.belksSumupBanner(ergebnis); } catch(e){ }
+  return ergebnis;
+};
+
+/* Passt ein frisches Ergebnis zu diesem Betrag? Fuer den Moment nur
+   zur Anzeige; spaeter kann der Buchungsweg es nutzen. */
+window.belksSumupPasst = function(betrag, jetztMs){
+  var e = window.belksSumupLetzter();
+  if(!e) return { ok:false, grund:"Kein SumUp-Ergebnis vorhanden." };
+  var jetzt = (jetztMs != null) ? jetztMs : Date.now();
+  if(jetzt - (e.zeitMs || 0) > BELKS_SUMUP_FRIST_MS){
+    return { ok:false, grund:"Das letzte SumUp-Ergebnis ist zu alt.", ergebnis:e };
+  }
+  if(e.status !== "erfolg"){
+    return { ok:false, grund:"SumUp meldet: " + e.status + ".", ergebnis:e };
+  }
+  if(betrag != null && e.betrag != null
+     && Math.round(Number(betrag) * 100) !== Math.round(Number(e.betrag) * 100)){
+    return { ok:false, grund:"Der Betrag passt nicht (SumUp: " + e.betrag + ").", ergebnis:e };
+  }
+  return { ok:true, txCode:e.txCode, ergebnis:e };
+};
+
+/* ───────── Die Anzeige ─────────
+   Bewusst OHNE React: sie wird aus einem Rueckweg heraus gerufen,
+   also zu einem Zeitpunkt, an dem niemand weiss, welche Ansicht
+   gerade offen ist. Ein eingehaengtes Stueck DOM kann dort nichts
+   kaputtmachen. */
+window.belksSumupBanner = function(e){
+  if(typeof document === "undefined" || !document.body) return null;
+  var alt = document.getElementById("belks-sumup-banner");
+  if(alt && alt.parentNode) alt.parentNode.removeChild(alt);
+
+  var gut = e && e.status === "erfolg";
+  var kasten = document.createElement("div");
+  kasten.id = "belks-sumup-banner";
+  kasten.style.cssText = "position:fixed;left:8px;right:8px;top:8px;z-index:99999;"
+    + "padding:12px 14px;border-radius:10px;font:600 14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;"
+    + "box-shadow:0 4px 18px rgba(0,0,0,.25);color:#fff;"
+    + "background:" + (gut ? "#2e7d32" : (e && e.status === "fehlgeschlagen" ? "#c62828" : "#ef6c00"));
+
+  var zeile1 = gut ? "✅ SumUp: Zahlung erfolgreich"
+    : (e && e.status === "fehlgeschlagen" ? "❌ SumUp: Zahlung FEHLGESCHLAGEN"
+                                          : "⚠️ SumUp: Ergebnis unklar");
+  var zeile2 = [];
+  if(e && e.betrag != null) zeile2.push(Number(e.betrag).toFixed(2).replace(".", ",") + " €");
+  if(e && e.txCode) zeile2.push("Code " + e.txCode);
+  if(e && e.meldung) zeile2.push(e.meldung);
+  if(e && e.passt === false) zeile2.push("Zuordnung unsicher — bitte Betrag prüfen");
+
+  var t1 = document.createElement("div");
+  t1.textContent = zeile1;
+  kasten.appendChild(t1);
+  if(zeile2.length){
+    var t2 = document.createElement("div");
+    t2.style.cssText = "font-weight:400;font-size:12px;margin-top:3px;opacity:.95";
+    t2.textContent = zeile2.join(" · ");
+    kasten.appendChild(t2);
+  }
+  if(!gut){
+    var t3 = document.createElement("div");
+    t3.style.cssText = "font-weight:700;font-size:12px;margin-top:6px";
+    t3.textContent = "NICHT als bezahlt buchen.";
+    kasten.appendChild(t3);
+  }
+  var zu = document.createElement("button");
+  zu.textContent = "OK";
+  zu.style.cssText = "margin-top:8px;padding:6px 14px;border:none;border-radius:7px;"
+    + "background:rgba(255,255,255,.25);color:#fff;font:700 12px inherit";
+  zu.onclick = function(){ if(kasten.parentNode) kasten.parentNode.removeChild(kasten); };
+  kasten.appendChild(zu);
+
+  document.body.appendChild(kasten);
+  /* Ein erfolgreiches Ergebnis darf von selbst verschwinden; ein
+     schlechtes bleibt stehen, bis jemand es weggetippt hat. */
+  if(gut && typeof window.setTimeout === "function"){
+    window.setTimeout(function(){ if(kasten.parentNode) kasten.parentNode.removeChild(kasten); }, 12000);
+  }
+  return kasten;
+};
 
 /* ═══ v525: "HEUTE AUS" — GELESEN, NIE GESCHRIEBEN ═══
    Geschaltet wird die Verfuegbarkeit im Website-Admin. Sie liegt in der
@@ -11484,7 +12362,29 @@ var TSE = (function () {
     var result = null;
     var ausfallGrund = null;   /* v497: nur gesetzt, wenn ein ECHTER Ausfall passiert ist (fiskaly/Swissbit war konfiguriert, ist aber gescheitert) - nicht, wenn bewusst im lokalen Testmodus gearbeitet wird */
 
-    if (mode() === 'fiskaly') {
+    /* ═══ v539: ZUERST FISPAY ═══
+       Steht der Schalter an und ist die Kasse angemeldet, geht der
+       Beleg an die echte TSE. Schlaegt das fehl, faellt die Kasse
+       auf denselben lokalen Weg zurueck wie bei fiskaly - und der
+       Beleg wird als Ausfall GEKENNZEICHNET. Lieber ein Bon, auf
+       dem steht, dass die TSE nicht erreichbar war, als ein Gast,
+       der ohne Bon dasteht.
+
+       Dass der Ausfall nachgetragen werden muss, ist damit noch
+       nicht erledigt: das ist der Wiederanlauf, und der kommt als
+       eigener Schritt. Bis dahin steht es wenigstens auf dem Papier
+       und nicht nur in einem console.warn, das niemand liest. */
+    if (window.belksFispayBereit && window.belksFispayBereit(order)) {
+      try {
+        result = await window.belksFispayBeleg(order, {});
+      } catch (e) {
+        result = null;
+        ausfallGrund = 'FISPAY: ' + ((e && e.message) || 'Unbekannter Fehler');
+        console.warn('TSE FISPAY fehlgeschlagen, Fallback lokal:', ausfallGrund);
+      }
+    }
+
+    if (!result && mode() === 'fiskaly') {
       try {
         result = await fiskalySign(c, order, counters);
       } catch (e) {
@@ -11529,12 +12429,30 @@ var TSE = (function () {
       }
     }
 
-    // QR-Code-Inhalt nach DGUV/BSI-Format (vereinfachte, gängige Reihenfolge)
-    result.qr = [
-      'eatDeSi', result.txNumber, result.sigCounter,
-      result.timeStart, result.timeEnd,
-      result.serial, result.algorithm, result.signature
-    ].join(';');
+    /* QR-Code-Inhalt nach DGUV/BSI-Format (vereinfachte, gaengige
+       Reihenfolge).
+
+       v539: NICHT bei einem Beleg von FISPAY. Dessen QR-Code ist
+       der amtliche nach Kassenbeleg-V1, von der TSE selbst gebaut
+       und mit ihrer Signatur darin. Die Zeile hier haette ihn
+       ueberschrieben - der Bon haette dann einen QR-Code getragen,
+       der aussieht wie der echte, aber bei einer Pruefung nicht
+       aufgeht. Das faellt bei der Kassennachschau auf und sonst
+       nie. */
+    if (result.mode !== 'fispay' || !result.qr) {
+      result.qr = [
+        'eatDeSi', result.txNumber, result.sigCounter,
+        result.timeStart, result.timeEnd,
+        result.serial, result.algorithm, result.signature
+      ].join(';');
+    }
+
+    /* Das Bild dazu einmal hier erzeugen, nicht beim Drucken: der
+       Bon wird spaeter aus einer Funktion gebaut, die nicht warten
+       kann. */
+    if (result.qr && !result.qrBild && window.belksQrBild) {
+      try { result.qrBild = await window.belksQrBild(result.qr); } catch (e) { result.qrBild = null; }
+    }
 
     // Protokollieren (Basis für DSFinV-K Export)
     appendLog({
@@ -12325,15 +13243,34 @@ function printBon(title, lines, label, bonNr, now, deliveryInfo, printerCfg, tse
   var _bc = { logo:true, phone:true, qr:true, footer:true, mwst:true, width:80, footerText:null };
   try { if(bonType){ var _all=getBonConfig(); if(_all && _all[bonType]) _bc = Object.assign(_bc, _all[bonType]); } } catch(e){}
   var _bonW = (_bc.width===58) ? 304 : ((printerCfg && printerCfg.width) || 384);
+  /* ═══ v539: DER TSE-FUSS ═══
+     Bis v538 stand hier das Noetigste und darueber "lokal". Ein
+     Beleg aus einer zertifizierten TSE muss nach § 6 KassenSichV
+     mehr tragen: Beginn UND Ende des Vorgangs, die Nummer des
+     Vorgangs, den Signaturzaehler, die Seriennummer, das
+     Signaturverfahren, das Zeitformat, den Pruefwert - und die
+     Kassen-Seriennummer, unter der die Kasse bei der TSE gefuehrt
+     wird. Der QR-Code fasst all das maschinenlesbar zusammen; er
+     ist das, was bei einer Kassennachschau gescannt wird.
+
+     Die Signatur wird NICHT mehr nach 64 Zeichen abgeschnitten,
+     wenn sie von der echten TSE kommt: ein halber Pruefwert ist
+     kein Pruefwert. Beim lokalen Notbehelf bleibt die Kuerzung -
+     dort ist die Signatur ohnehin nur ein Platzhalter. */
+  const _echteTse = tse && tse.mode === 'fispay';
   const tseBlock = tse ? `
     <div class="line"></div>
     <div style="font-size:10px;line-height:1.5">
-      <div class="bold">TSE-Signatur (${tse.mode==='fiskaly'?'fiskaly':'lokal'})</div>
+      <div class="bold">TSE-Signatur (${_echteTse ? 'FISPAY' : (tse.mode==='fiskaly'?'fiskaly':'lokal')})</div>
       ${tse.tseAusfall ? `<div class="bold" style="color:#c62828">⚠️ TSE nicht erreichbar — lokal signiert (nachtragen!)</div>` : ""}
       <div>TA-Nr: ${tse.txNumber} · Sig-Zähler: ${tse.sigCounter}</div>
       <div>Serien-Nr: ${tse.serial}</div>
-      <div>Zeit: ${tse.timeEnd||tse.timeStart||""}</div>
-      <div style="word-break:break-all">Sig: ${(tse.signature||"").slice(0,64)}</div>
+      ${_echteTse && tse.clientId ? `<div>Kassen-Nr: ${tse.clientId}</div>` : ""}
+      ${_echteTse && tse.timeStart ? `<div>Beginn: ${tse.timeStart}</div>` : ""}
+      <div>${_echteTse ? 'Ende' : 'Zeit'}: ${tse.timeEnd||tse.timeStart||""}</div>
+      ${_echteTse && tse.algorithm ? `<div>Verfahren: ${tse.algorithm}${tse.zeitformat ? ' · ' + tse.zeitformat : ''}</div>` : ""}
+      <div style="word-break:break-all">Sig: ${_echteTse ? (tse.signature||"") : (tse.signature||"").slice(0,64)}</div>
+      ${tse.qrBild ? `<div style="text-align:center;margin-top:5px"><img src="${tse.qrBild}" style="width:150px;height:150px"></div>` : ""}
     </div>` : "";
   /* ═══ v384: KUNDENDATEN AUCH OHNE NAMEN, UND RICHTIG BESCHRIFTET ═══
      Vorher hiess der Block IMMER "Lieferadresse" - auch bei einer Abholung,
@@ -29507,7 +30444,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v538"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v543"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -31901,6 +32838,34 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
     return loggedInUser.role === "Admin" || loggedInUser.role === "Manager";
   };
   const doAbschluss = () => {
+    /* ═══ v540: DEN TAG AUCH BEI DER TSE SCHLIESSEN ═══
+       Laeuft nebenher und haelt den oertlichen Abschluss NICHT auf:
+       das Archivieren, der Export und der Z-Bericht sind die Arbeit
+       des Hauses und duerfen nicht an einer Leitung haengen.
+
+       Das Ergebnis wird abgelegt, nicht als Fenster gezeigt. Der
+       Abschluss laeuft auch automatisch um 04:00, und um die Zeit
+       liest niemand einen Hinweis - er stuende nur am naechsten
+       Morgen im Weg. Nachsehen kann man ihn im FISPAY-Kasten. */
+    try {
+      if (window.belksFispayBereit && window.belksFispayBereit()) {
+        window.belksFispayAbschluss({ art: 'Close' })
+          .then(function (r) {
+            console.log('FISPAY-Tagesabschluss Nr. ' + r.nummer + ' für ' + r.buchungstag);
+          })
+          ["catch"](function (e) {
+            console.warn('FISPAY-Tagesabschluss fehlgeschlagen:', e && e.message);
+            try {
+              window.localStorage.setItem('belks_fispay_abschluss_fehler', JSON.stringify({
+                zeit: new Date().toISOString(),
+                grund: (e && e.message) || String(e),
+                offeneBelege: (e && e.offeneBelege) || []
+              }));
+            } catch (e2) {}
+          });
+      }
+    } catch (e) { console.warn('FISPAY-Tagesabschluss nicht gestartet:', e); }
+
     /* ═══ v298: ZUERST DEN KDS PRO SCHLIESSEN ═══
        Der Abschluss leerte completedOrders nur auf diesem Geraet. Die Cloud
        ist aber der Master und liefert die letzten SIEBEN TAGE zurueck - jede
@@ -35464,8 +36429,20 @@ window.sumupPay=function(amount, title){
        Ausprobieren gedacht. */
     var weg='aus';
     try{ weg = localStorage.getItem('eatdesi_sumup_rueckweg') || 'aus'; }catch(e){}
+    /* v543: Jeder Aufruf bekommt eine eigene Kennung mit. Ohne sie
+       weiss man beim Zuruecksprung zwar, dass IRGENDEINE Zahlung
+       geklappt hat, aber nicht, zu welcher Rechnung sie gehoert -
+       und bei zwei Tischen kurz hintereinander ist das der
+       Unterschied zwischen einer Buchung und einem Irrtum. */
+    var kennung = belksSumupKennung();
+    try {
+      window.belksSumupOffenSetzen({ kennung:kennung, betrag:Number(amt),
+        titel:String(title||''), zeitMs:Date.now() });
+    } catch(e){}
+
     var url='sumupmerchant://pay/1.0?affiliate-key='+encodeURIComponent(key)
       +'&app-id=com.eatdesi.pos&total='+amt+'&currency=EUR'
+      +'&foreign-tx-id='+encodeURIComponent(kennung)
       +'&title='+encodeURIComponent(String(title||'Belks POS'));
     if(weg==='https') url += '&callback='+encodeURIComponent('https://eatdesi.github.io/eatdesi-pos/');
     else if(weg==='app') url += '&callback='+encodeURIComponent('com.eatdesi.pos://sumup');
