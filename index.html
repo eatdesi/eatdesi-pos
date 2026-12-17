@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v554</title>
+<title>eatDeSi POS v555</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -31697,7 +31697,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v554"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v555"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -33041,10 +33041,24 @@ function App() {
     const betrag = Math.round((Number(zeile.finalPrice)||0) * (Number(zeile.qty)||1) * 100) / 100;
     let _tse = null;
     try {
+      /* ═══ v555: AUCH HIER GING EIN GEISTERBELEG RAUS ═══
+         Ein gestrichener Artikel ging als vollstaendiger Fiskalbeleg
+         an FISPAY, mit der Zahlart "Artikel-Storno" - die es dort
+         nicht gibt, also NonCash, also Umsatz. Und zwar POSITIV: ein
+         gestrichener Artikel erhoehte den Umsatz bei der TSE.
+         Am 17.12. waren das vier Belege ueber zusammen 144,00 EUR,
+         die in der Kasse nirgends standen.
+
+         Richtig ist: ein Artikel, der vor dem Bezahlen von einem
+         offenen Tisch gestrichen wird, war nie Umsatz. Er gehoert
+         ins Journal dieser Kasse - dort steht er auch, als
+         Artikel-Storno mit Grund, Mitarbeiter und Uhrzeit -, aber
+         nicht als eigener Beleg in die TSE. Was wirklich verkauft
+         wurde, steht spaeter im Finish des Belegs. */
       _tse = await window.TSE.signOrder({
         bonNr: quelle.bestellNr || null, total: betrag,
         payMethod: 'Artikel-Storno', items: [zeile], tableId: istTa ? null : tid
-      });
+      }, { nurOertlich: true });
     } catch (e) { console.warn('TSE (Artikel-Storno):', e); }
     setStornos(p => (p || []).concat([{
       id: Date.now(),
