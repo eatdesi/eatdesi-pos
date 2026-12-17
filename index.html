@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v551</title>
+<title>eatDeSi POS v553</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -15985,6 +15985,8 @@ function EinzelnView({ items, paid, gastNr, label, printerSettings, onGastPaid, 
 function CheckoutModal({ label, items, total, directSplit, printerSettings, onClose, onComplete, onTeilzahlung, onNurKarte, gutscheine, setGutscheine, customers, loyaltySettings, setCustomers }) {
   const sumupMode = printerSettings?.sumupMode || "same"; // "same" | "other"
   const [step, setStep] = React.useState(directSplit ? "split" : "main");
+  /* v553: Läuft die Freigabe gerade? Hält den Knopf an und zeigt es. */
+  const [freigabeLaeuft, setFreigabeLaeuft] = React.useState(false);
   const [gutscheinCode, setGutscheinCode] = React.useState("");
   const [gutscheinApplied, setGutscheinApplied] = React.useState(null);
   const [gutscheinError, setGutscheinError] = React.useState("");
@@ -16758,7 +16760,17 @@ function CheckoutModal({ label, items, total, directSplit, printerSettings, onCl
           done.rabatt > 0 && /*#__PURE__*/React.createElement("div", { style:{ background:"#fce4ec", border:"2px solid #f48fb1", borderRadius:10, padding:"8px 12px", marginBottom:10, display:"flex", justifyContent:"space-between", fontWeight:700, color:"#c2185b", fontSize:13 } },
             /*#__PURE__*/React.createElement("span", null, "\uD83C\uDF9F\uFE0F Rabatt"), /*#__PURE__*/React.createElement("span", null, "\u2212", fmt(done.rabatt))
           ),
-          /*#__PURE__*/React.createElement("button", { onClick:()=>{
+          /* ═══ v553: DER KNOPF SAGT, DASS ER ARBEITET ═══
+             Der Riegel in completeOrder verhindert die Doppelbuchung.
+             Aber ein Knopf, der nach dem Druck aussieht wie vorher,
+             LAEDT zum zweiten Druck ein — und der Riegel verwirft ihn
+             dann stumm, was sich anfuehlt, als haette es nicht
+             geklappt. Deshalb ist er danach grau und sagt es. */
+          /*#__PURE__*/React.createElement("button", {
+            disabled: freigabeLaeuft,
+            onClick:()=>{
+              if(freigabeLaeuft) return;
+              setFreigabeLaeuft(true);
               if(gutscheinApplied && setGutscheine) {
                 const restGuthaben = Math.max(0, gutscheinApplied.rest - gutscheinAbzug);   // v328
                 const updatedG = {...gutscheinApplied, rest: restGuthaben, used: restGuthaben <= 0, usedAt: new Date().toISOString()};
@@ -16799,8 +16811,11 @@ function CheckoutModal({ label, items, total, directSplit, printerSettings, onCl
                     || loyaltyPhone || null), redeemedPts||0, done.splitDetails||null, !!done.ohneBon);   /* v469 */
               }
             },
-            style:{ width:"100%", padding:14, borderRadius:10, border:"none", background:C.green, color:"#fff", cursor:"pointer", fontFamily:"inherit", fontWeight:700, fontSize:15 }
-          }, "\uD83C\uDD95 Tisch freigeben"),
+            style:{ width:"100%", padding:14, borderRadius:10, border:"none",
+                    background: freigabeLaeuft ? "#9e9e9e" : C.green, color:"#fff",
+                    cursor: freigabeLaeuft ? "default" : "pointer",
+                    fontFamily:"inherit", fontWeight:700, fontSize:15 }
+          }, freigabeLaeuft ? "\u23F3 Wird gebucht \u2026" : "\uD83C\uDD95 Tisch freigeben"),
           /*#__PURE__*/React.createElement(BewirtungButtons, { items:items, total:totalNachRabatt, label:label, firma:printerSettings }),
 
           /* ═══ v423: DER WEG ZURUECK ═══
@@ -18638,6 +18653,15 @@ window.belksIstSicherungsGeraet = function(){
   return true;
 };
 window.belksSichGeraetBenannt = function(){ return !!window.belksSichKonf().geraet; };
+
+/* v552: Die alte Einstellung "sd" tat dasselbe wie "beide" - das
+   Geraet wurde immer mitgeschrieben. Sie wird deshalb als "beide"
+   gelesen, damit ein Geraet, auf dem sie noch steht, den richtigen
+   Knopf markiert zeigt. */
+window.belksZielGleich = function(gesetzt, knopf){
+  var g = (gesetzt === 'sd') ? 'beide' : (gesetzt || 'geraet');
+  return g === knopf;
+};
 /* ═══ v515: IST DIESES GERAET DIE KASSE? ═══
    Die Frage, die mit der TSE zaehlt. Anders als bei der Sicherung gibt
    es hier KEINEN Rueckfall auf "dann macht es eben, wer gerade da ist":
@@ -19323,14 +19347,23 @@ function BackupView({ data, onRestore }) {
           /*#__PURE__*/React.createElement("br", null),
           "Die Belege werden hier signiert. Das Ger\u00E4t muss dann w\u00E4hrend der \u00D6ffnungszeiten eingeschaltet und im Lokal sein.")),
       /*#__PURE__*/React.createElement("div", { style:{ fontSize:12, color:"#33691e", marginBottom:6, fontWeight:700 } }, "Wohin gesichert wird:"),
+      /* ═══ v552: DREI KNÖPFE, ZWEI VERHALTEN ═══
+         "SD-Karte" und "Beides" taten dasselbe: belksDateiSpeichern
+         schreibt IMMER auf das Gerät und die Karte nur zusätzlich —
+         aus gutem Grund, eine einzige Kopie auf einer Karte im selben
+         Gerät ist kein Backup. Der mittlere Knopf versprach also
+         etwas, das die Kasse nie getan hat. Jetzt stehen da die zwei
+         Möglichkeiten, die es wirklich gibt. Eine alte Einstellung
+         "sd" wird weiter als "beide" gelesen. */
       /*#__PURE__*/React.createElement("div", { style:{ display:"flex", gap:6, marginBottom:10 } },
-        [["geraet","\uD83D\uDCF1 Ger\u00E4t"],["sd","\uD83D\uDCBE SD-Karte"],["beide","\uD83D\uDCF1+\uD83D\uDCBE Beides"]].map(([w,t]) =>
+        [["geraet","\uD83D\uDCF1 Nur Ger\u00E4t"],["beide","\uD83D\uDCF1+\uD83D\uDCBE Ger\u00E4t + SD-Karte"]].map(([w,t]) =>
           /*#__PURE__*/React.createElement("button", {
             key: w,
             onClick: () => { sichSetzen({ ziel: w }); setSichMsg(w === "geraet" ? "" : (sich.sdUri ? "" : "\u2139\uFE0F Jetzt noch den Ordner auf der SD-Karte w\u00E4hlen.")); },
             style:{ flex:1, padding:9, borderRadius:9, fontSize:12, fontWeight:700, cursor:"pointer",
-                    border: sich.ziel === w ? "2px solid #2e7d32" : "1px solid #c5e1a5",
-                    background: sich.ziel === w ? "#2e7d32" : "#fff", color: sich.ziel === w ? "#fff" : "#33691e" } }, t))),
+                    border: belksZielGleich(sich.ziel, w) ? "2px solid #2e7d32" : "1px solid #c5e1a5",
+                    background: belksZielGleich(sich.ziel, w) ? "#2e7d32" : "#fff",
+                    color: belksZielGleich(sich.ziel, w) ? "#fff" : "#33691e" } }, t))),
       (sich.ziel === "sd" || sich.ziel === "beide") && /*#__PURE__*/React.createElement("div", null,
         /*#__PURE__*/React.createElement("button", {
           onClick: sdWaehlen,
@@ -19343,7 +19376,9 @@ function BackupView({ data, onRestore }) {
         "\uD83D\uDCBE Tag " + tag + " jetzt sichern (mit Z-Bericht)"),
       sichMsg && /*#__PURE__*/React.createElement("div", { style:{ fontSize:12, marginTop:8, color:"#1b5e20", whiteSpace:"pre-wrap", wordBreak:"break-word" } }, sichMsg),
       /*#__PURE__*/React.createElement("div", { style:{ fontSize:11, color:"#558b2f", marginTop:8, lineHeight:1.5 } },
-        "Gesichert werden Bestellungen, Stornos und der Z-Bericht (Bar, Karte, MwSt.) als JSON, dazu der Z-Bericht als CSV. Denk daran, die Dateien regelm\u00E4\u00DFig auch in Google Drive zu legen \u2013 eine Karte im selben Ger\u00E4t hilft bei Diebstahl oder Sturz nicht."),
+        "Gesichert werden Bestellungen, Stornos und der Z-Bericht (Bar, Karte, MwSt.) als JSON, dazu der Z-Bericht als CSV. ",
+        /*#__PURE__*/React.createElement("b", null, "Beide Kopien liegen im selben Tablet."),
+        " Gegen Diebstahl, Sturz oder Feuer hilft nur eine Kopie au\u00DFer Haus \u2013 leg die Dateien regelm\u00E4\u00DFig in Google Drive."),
       (() => { const l = belksSichListe().slice(-5).reverse();
         return l.length ? /*#__PURE__*/React.createElement("div", { style:{ fontSize:11, color:"#33691e", marginTop:8 } },
           /*#__PURE__*/React.createElement("b", null, "Zuletzt gesichert: "),
@@ -19466,28 +19501,21 @@ function BackupView({ data, onRestore }) {
          Anleitung. Entscheidend ist Schritt 2: Solange EIN Geraet die
          alten Daten im Speicher hat, laedt es sie beim naechsten Abgleich
          wieder hoch - deshalb reicht Loeschen in der Cloud allein nie. */
-      /*#__PURE__*/React.createElement("div", {
-        style:{ marginTop:16, padding:12, borderRadius:10, border:"1.5px solid #ffcc80", background:"#fff8e1" }
-      },
-        /*#__PURE__*/React.createElement("div", { style:{ fontWeight:800, fontSize:13, color:"#e65100", marginBottom:6 } },
-          "\uD83E\uDDF9 Kasse zur\u00fccksetzen"),
-        /*#__PURE__*/React.createElement("div", { style:{ fontSize:12, color:"#5d4037", lineHeight:1.55 } },
-          /*#__PURE__*/React.createElement("b", null, "1. In der Cloud l\u00f6schen"), " \u2013 Supabase \u2192 SQL Editor, ",
-          "nach dem PDF \u201EKasse zur\u00fccksetzen\u201C.",
-          /*#__PURE__*/React.createElement("br", null),
-          /*#__PURE__*/React.createElement("b", null, "2. Auf JEDEM Ger\u00e4t"), " \u2013 Android-Einstellungen \u2192 Apps \u2192 ",
-          "eatdesi POS \u2192 Speicher \u2192 ", /*#__PURE__*/React.createElement("b", null, "Daten l\u00f6schen"),
-          ". Erst danach die App \u00f6ffnen.",
-          /*#__PURE__*/React.createElement("div", { style:{ marginTop:7, paddingTop:7, borderTop:"1px solid #ffe0b2" } },
-            "Schritt 2 ist der entscheidende: Solange ein einziges Ger\u00e4t die alten Daten ",
-            "im Speicher hat, l\u00e4dt es sie beim n\u00e4chsten Abgleich wieder hoch."),
-          /*#__PURE__*/React.createElement("div", { style:{ marginTop:7, color:"#c62828", fontWeight:700 } },
-            "\u26A0\uFE0F Anmeldung, Drucker-Einstellungen und der Gemini-Key sind ger\u00e4telokal ",
-            "und kommen NICHT aus der Cloud zur\u00fcck \u2013 danach neu einrichten."),
-          /*#__PURE__*/React.createElement("div", { style:{ marginTop:7, color:"#2e7d32" } },
-            "Men\u00fc, Firmendaten, Tischplan, Mitarbeiter und Kunden kommen von selbst zur\u00fcck.")
-        )
-      )
+      /* ═══ v552: DIE ANLEITUNG ZUM LÖSCHEN IST RAUS ═══
+         Hier stand Schritt für Schritt, wie man die Kasse leert -
+         Cloud und dann jedes Gerät. Praktisch beim Einrichten einer
+         neuen Tochter, aber das Falscheste, was ein Prüfer bei einer
+         Kassennachschau auf dem Bildschirm finden kann: eine
+         Gebrauchsanweisung zum Beseitigen von Aufzeichnungen.
+
+         Dazu der ernstere Grund: seit die TSE signiert, DARF dieser
+         Weg an einem echten Standort nicht mehr gegangen werden. Die
+         Belege sind nach § 147 AO zehn Jahre aufzubewahren; "Daten
+         löschen" in den Android-Einstellungen nähme auch den
+         Schlüssel im Gerätespeicher mit, und der ist nicht
+         wiederherstellbar.
+
+         Die Anleitung steht jetzt im Projekt, nicht in der Kasse. */
     ),
 
     /*#__PURE__*/React.createElement("div", { style:{ background:"#e8f5e9", borderRadius:12, padding:14, marginBottom:12, border:"2px solid #a5d6a7" } },
@@ -31555,7 +31583,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v551"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v553"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -33326,7 +33354,7 @@ function App() {
      werden ("Bezahlt und drucken"), und dann muss auf dem Beleg und im
      Tagesbericht Bar stehen. Eine falsche Zahlart faellt beim Kassensturz
      auf: die Schublade stimmt dann nicht mit dem Bericht ueberein. */
-  const belksTeilzahlung = async (tid, gastItems, trinkgeld, rabatt, gastNr, payMethod = "Karte", drucken = true, schliesseWennLeer = false) => {   /* v472; v512: schliesseWennLeer */
+  const belksTeilzahlungRoh = async (tid, gastItems, trinkgeld, rabatt, gastNr, payMethod = "Karte", drucken = true, schliesseWennLeer = false) => {   /* v472; v512: schliesseWennLeer */
     try {
       if (String(tid).startsWith("ta_")) return;      // nur Tische, kein Takeaway
       const o = tableOrders[tid];
@@ -33424,7 +33452,31 @@ function App() {
      genau wie sonst - nur der Ausdruck bleibt aus. Das spart Papier, wenn
      der Gast keinen Beleg will. Die Belegausgabepflicht nach
      Sec. 146a Abs. 2 AO bleibt Sache des Betreibers. */
-  const completeOrder = async (tid, payMethod, trinkgeld = 0, rabatt = 0, loyaltyPhone = null, redeemedPts = 0, splitDetails = null, gutscheinBetrag = 0, lieferFee = 0, ohneBon = false) => {
+  /* ═══════════════════════════════════════════════════════════════
+     v553: EIN DRUCK, EINE BUCHUNG
+
+     Am 17.12. um 11:37 standen zwei Buchungen in der Liste: Tisch 1,
+     zweimal 203,00 EUR, dieselben Artikel, die Belegnummern 0001 und
+     0002. Es war EINE Bestellung.
+
+     Der Grund: Diese Funktion zieht erst eine Belegnummer (ein Gang
+     zum Server), signiert dann (noch einer), und schliesst erst GANZ
+     am Ende das Fenster. Solange steht der Knopf weiter da und
+     reagiert. Ein zweiter, ungeduldiger Druck startet alles ein
+     zweites Mal - mit eigener Nummer, eigener Signatur, eigener
+     Buchung.
+
+     Seit v547 ist das Fenster laenger geworden: fehlt die Anmeldung
+     bei FISPAY, wird sie vorher geholt. Was vorher selten war, wurde
+     dadurch wahrscheinlich.
+
+     Der Riegel steht modulweit und nicht im Zustand: der zweite
+     Druck kommt im selben Augenblick, da waere ein setState noch
+     nicht durch. Und er wird im finally wieder geoeffnet - bliebe er
+     nach einem Fehler haengen, koennte niemand mehr kassieren, und
+     das waere schlimmer als eine Doppelbuchung.
+     ═══════════════════════════════════════════════════════════════ */
+  const completeOrderRoh = async (tid, payMethod, trinkgeld = 0, rabatt = 0, loyaltyPhone = null, redeemedPts = 0, splitDetails = null, gutscheinBetrag = 0, lieferFee = 0, ohneBon = false) => {
     const isTA = String(tid).startsWith("ta_");
     // Auto-deduct inventory: match item names to inventory articles
     const autoDeductItems = isTA
@@ -33610,6 +33662,28 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
     setCheckout(null);
     setView("tables");
     setActiveTable(null);
+  };
+
+  /* v553: Der Riegel. Beide Buchungswege teilen ihn sich — wer
+     teilzahlt, waehrend eine Vollzahlung laeuft, buchte denselben
+     Tisch sonst zweimal. */
+  const completeOrder = async (...args) => {
+    if (window.belksBuchtGerade) {
+      console.warn('Zweiter Buchungsversuch verworfen — es läuft bereits einer.');
+      return;
+    }
+    window.belksBuchtGerade = true;
+    try { return await completeOrderRoh(...args); }
+    finally { window.belksBuchtGerade = false; }
+  };
+  const belksTeilzahlung = async (...args) => {
+    if (window.belksBuchtGerade) {
+      console.warn('Zweiter Buchungsversuch verworfen — es läuft bereits einer.');
+      return;
+    }
+    window.belksBuchtGerade = true;
+    try { return await belksTeilzahlungRoh(...args); }
+    finally { window.belksBuchtGerade = false; }
   };
 
   // Tisch l_schen ohne Zahlung
