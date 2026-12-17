@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v553</title>
+<title>eatDeSi POS v554</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -10600,6 +10600,120 @@ window.belksFremdSignieren = async function(o){
    zurueckladen. Zwei Geraete, die sich gegenseitig ihre Ausgaenge
    ueberschreiben, waeren schlimmer als gar keine Spiegelung.
    ═══════════════════════════════════════════════════════════════════ */
+
+/* ═══════════════════════════════════════════════════════════════════
+   v554: EIN STORNO IST EIN EIGENER GESCHÄFTSVORFALL
+
+   Am 17.12. standen bei FISPAY 717,70 EUR und in der Kasse 514,70 -
+   genau die 203,00 des stornierten Doppelbons. Der Grund: deleteOrder
+   hat den Beleg nur markiert. An die TSE ging nichts.
+
+   Das ist kein Schoenheitsfehler. Die TSE hat den Umsatz signiert und
+   vergisst nie etwas - das IST ihr Zweck. Ein Storno loescht den
+   alten Beleg nicht, er ist ein EIGENER Vorgang mit umgekehrtem
+   Vorzeichen und braucht eine eigene Signatur. Fehlt sie, steht im
+   Tagesabschluss ein Umsatz, den die Buecher laengst storniert haben,
+   und bei einer Kassennachschau sagt die TSE nichts dazu.
+
+   Gebaut war das Stueck laengst: belksBestellungUmwandeln dreht bei
+   o.storniert alle Vorzeichen um. Es rief nur niemand auf.
+
+   Gemerkt wird je Belegnummer, nicht am Beleg selbst - so findet der
+   Arbeiter unten auch die Stornos wieder, die vor dieser Fassung
+   gemacht wurden oder deren Signatur an der Leitung gescheitert ist.
+   ═══════════════════════════════════════════════════════════════════ */
+
+var BELKS_STORNO_LAGER = "belks_storno_signiert";
+var BELKS_STORNO_MAX = 400;
+
+window.belksStornoErledigt = function(){
+  try {
+    var s = window.localStorage.getItem(BELKS_STORNO_LAGER);
+    var l = s ? JSON.parse(s) : [];
+    return Array.isArray(l) ? l : [];
+  } catch(e){ return []; }
+};
+window.belksStornoMerken = function(bonNr){
+  if(bonNr == null) return;
+  var l = window.belksStornoErledigt();
+  var s = String(bonNr);
+  if(l.indexOf(s) >= 0) return;
+  l.push(s);
+  if(l.length > BELKS_STORNO_MAX) l = l.slice(l.length - BELKS_STORNO_MAX);
+  try { window.localStorage.setItem(BELKS_STORNO_LAGER, JSON.stringify(l)); } catch(e){}
+};
+
+/* Gehoert zu diesem stornierten Beleg noch eine Gegenbuchung? */
+window.belksStornoOffen = function(o, erledigt){
+  if(!o || !o.storniert) return false;
+  if(!window.belksHatEchteSignatur || !window.belksHatEchteSignatur(o.tse)) return false;
+  var e = erledigt || window.belksStornoErledigt();
+  return e.indexOf(String(o.bonNr)) < 0;
+};
+
+window.belksStornoSignieren = async function(bestellung){
+  if(!bestellung) return null;
+  if(!window.belksFispaySollte || !window.belksFispaySollte()) return null;
+  if(!window.belksStornoOffen(bestellung)) return null;
+  if(!(window.belksFiskal && window.belksFiskal.saleId)){
+    var f = await window.belksAnmeldenBeiBedarf();
+    if(!f) return null;
+  }
+  if(!window.belksFispayBereit || !window.belksFispayBereit()) return null;
+  /* Vor dem Senden merken: bleibt die Antwort aus, darf die
+     Gegenbuchung nicht ein zweites Mal rausgehen. */
+  window.belksStornoMerken(bestellung.bonNr);
+  try {
+    var r = await window.belksFispayBeleg(bestellung, {});
+    try { console.log("FISPAY: Storno zu Beleg " + (bestellung.bonNr || "?")
+                      + " signiert (TA " + (r && r.txNumber) + ")"); } catch(e){}
+    return r;
+  } catch(err){
+    try { console.warn("FISPAY: Storno zu Beleg " + (bestellung.bonNr || "?")
+                       + " nicht signiert:", err && err.message); } catch(e2){}
+    return null;
+  }
+};
+
+/* Holt nach, was liegen geblieben ist - auch Stornos von gestern und
+   solche, die ein anderes Geraet gebucht hat. */
+window.belksStornosNachtragen = async function(o){
+  o = o || {};
+  if(!window.belksIstTseKasse()) return { getan: 0, grund: "nicht die TSE-Kasse" };
+  if(!window.belksFispaySollte || !window.belksFispaySollte()) return { getan: 0, grund: "Schalter aus" };
+
+  var zeilen = o.zeilen || await pullOrdersFromSupabase(false);
+  if(!Array.isArray(zeilen)) return { getan: 0, grund: "keine Zeilen" };
+
+  var erledigt = window.belksStornoErledigt();
+  var jetzt = o.jetztMs || Date.now();
+  var grenze = jetzt - (o.stunden || BELKS_FREMD_STUNDEN) * 3600000;
+
+  var offen = zeilen.filter(function(r){
+    if(!r || !r.storniert || r.bon_nr == null) return false;
+    /* Ein Storno VOR der Zahlung hat nie einen Umsatz erzeugt - dafuer
+       gibt es keine Gegenbuchung. */
+    if(r.extra && r.extra.stornoVorZahlung) return false;
+    if(!window.belksHatEchteSignatur(r.tse)) return false;
+    if(erledigt.indexOf(String(r.bon_nr)) >= 0) return false;
+    var t = new Date(r.created_at || 0).getTime();
+    return isFinite(t) && t >= grenze;
+  }).sort(function(a, b){
+    return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
+  });
+  if(!offen.length) return { getan: 0, offen: 0 };
+
+  var getan = 0;
+  for(var i = 0; i < offen.length && i < (o.hoechstens || 20); i++){
+    var buchung;
+    try { buchung = belksZeileZuBuchung(offen[i]); } catch(e){ continue; }
+    if(!buchung) continue;
+    buchung.storniert = true;
+    var r2 = await window.belksStornoSignieren(buchung);
+    if(r2) getan++; else break;   /* wie sonst auch: beim ersten Fehlschlag anhalten */
+  }
+  return { getan: getan, offen: offen.length };
+};
 
 window.belksFispaySpiegeln = async function(){
   if(typeof belksStateSchreiben !== "function") return { ok:false, grund:"kein Abgleich" };
@@ -31583,7 +31697,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v553"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v554"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -32395,6 +32509,12 @@ function App() {
         if (window.belksFremdSignieren) {
           var rf = await window.belksFremdSignieren();
           if (!gestoppt && rf && rf.getan) console.log('FISPAY: ' + rf.getan + ' Beleg(e) anderer Geräte signiert');
+        }
+        if (gestoppt) return;
+        /* v554: und die Gegenbuchungen zu Stornos, die noch keine haben */
+        if (window.belksStornosNachtragen) {
+          var rs = await window.belksStornosNachtragen();
+          if (!gestoppt && rs && rs.getan) console.log('FISPAY: ' + rs.getan + ' Storno(s) nachgetragen');
         }
         if (gestoppt) return;
         /* v549: Spiegeln zum Schluss, damit der gespiegelte Stand der
@@ -33956,6 +34076,32 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
       if (typeof updateOrderInSupabase === "function") {
         setTimeout(function(){ updateOrderInSupabase(stornoOrder); }, 100);
       }
+      /* ═══ v554: DER STORNO GEHÖRT AUCH AN DIE TSE ═══
+         Hier wurde der Beleg bisher nur markiert. Fiskalisch ist das zu
+         wenig: die TSE hat den Umsatz signiert, und sie vergisst nie
+         etwas - das ist ihr Zweck. Ein Storno loescht den alten Beleg
+         also nicht, er ist ein EIGENER Geschaeftsvorfall mit
+         umgekehrtem Vorzeichen und braucht eine eigene Signatur.
+
+         Ohne sie steht im Tagesabschluss bei FISPAY ein Umsatz, den
+         die Kasse laengst storniert hat - am 17.12. waeren das 203,00
+         EUR Unterschied zum Z-Bericht gewesen. Und bei einer
+         Kassennachschau faende der Pruefer einen signierten Umsatz,
+         zu dem die Buecher "storniert" sagen und die TSE nichts.
+
+         belksBestellungUmwandeln dreht bei o.storniert seit jeher alle
+         Vorzeichen um - gebaut war das Stueck also laengst, es rief
+         nur niemand auf.
+
+         Ausserhalb des Zustands-Updaters, mit setTimeout: ein
+         Seiteneffekt in einem Reducer laeuft unter Umstaenden zweimal,
+         und zweimal signieren waere genau das Gegenteil von dem, was
+         hier erreicht werden soll. */
+      try {
+        if (!o.storniert && window.belksStornoSignieren) {
+          setTimeout(function(){ window.belksStornoSignieren(stornoOrder); }, 150);
+        }
+      } catch (e) { console.warn("v554 Storno-Signatur:", e); }
       return stornoOrder;
     }));
   };
