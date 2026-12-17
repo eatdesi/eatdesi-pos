@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v555</title>
+<title>eatDeSi POS v556</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -20880,7 +20880,8 @@ function OrderView({
               wer = mitPin.find(function(u){ return String(u.pin) === String(azPin).trim(); });
               if (!wer) { setAzPinFehler("PIN stimmt nicht \u2013 Storno nicht gebucht."); return; }
             }
-            onArtikelStorno(tableId, azTarget, azGrund, wer ? wer.name : null);
+            /* v556: genau ein Stueck - dasselbe eine, das mengeSetzen gleich wegnimmt. */
+            onArtikelStorno(tableId, azTarget, azGrund, wer ? wer.name : null, 1);
             setAzPin(""); setAzPinFehler("");
             mengeSetzen(azTarget._key, -1);
             setAzTarget(null); setAzGrund("");
@@ -31697,7 +31698,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v555"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v556"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -33032,13 +33033,23 @@ function App() {
      Belegkreis wieder aufblaehen, den wir in v372 auf eine Reihe gebracht
      haben. Festgehalten wird trotzdem alles, was eine Nachschau braucht:
      Zeit, Tisch, Artikel, Menge, Betrag, Grund, Mitarbeiter, TSE. */
-  const artikelStorno = async (tid, zeile, grund, wer) => {
+  /* ═══ v556: GESTRICHEN WIRD EIN STUECK, NICHT DIE GANZE ZEILE ═══
+     Der Minus-Knopf nimmt genau EIN Stueck weg - mengeSetzen(key, -1).
+     Das Journal rechnete aber mit zeile.qty, also mit der Menge der
+     GANZEN Zeile. Wer bei "2x Tandoori Mix Grill" einmal auf Minus
+     drueckte, bekam 2 x 24,90 = 49,80 EUR ins Storno-Journal statt
+     24,90 EUR. Am 17.12. standen so 99,60 EUR dort, wo 49,80 EUR
+     hingehoerten. Die Kasse selbst rechnete richtig - der Tisch und
+     der Beleg stimmten - nur die Storno-Zeile log.
+     Jetzt bestimmt der Aufrufer die Menge, und er sagt: eins. */
+  const artikelStorno = async (tid, zeile, grund, wer, menge) => {
     if (!zeile) return;
     const istTa = String(tid).startsWith('ta_');
     const quelle = istTa
       ? (takeaway.find(t => t.id === parseInt(String(tid).replace('ta_',''))) || {})
       : (tableOrders[tid] || {});
-    const betrag = Math.round((Number(zeile.finalPrice)||0) * (Number(zeile.qty)||1) * 100) / 100;
+    var _anzahl = Math.max(1, Math.min(Number(zeile.qty) || 1, Number(menge) || 1));
+    const betrag = Math.round((Number(zeile.finalPrice)||0) * _anzahl * 100) / 100;
     let _tse = null;
     try {
       /* ═══ v555: AUCH HIER GING EIN GEISTERBELEG RAUS ═══
@@ -33057,7 +33068,9 @@ function App() {
          wurde, steht spaeter im Finish des Belegs. */
       _tse = await window.TSE.signOrder({
         bonNr: quelle.bestellNr || null, total: betrag,
-        payMethod: 'Artikel-Storno', items: [zeile], tableId: istTa ? null : tid
+        payMethod: 'Artikel-Storno',
+        items: [Object.assign({}, zeile, { qty: _anzahl })],
+        tableId: istTa ? null : tid
       }, { nurOertlich: true });
     } catch (e) { console.warn('TSE (Artikel-Storno):', e); }
     setStornos(p => (p || []).concat([{
@@ -33067,7 +33080,7 @@ function App() {
       tisch: String(tid),
       label: istTa ? belksTaLabel(quelle) : ('Tisch ' + tid),
       artikel: (zeile.nr ? zeile.nr + '. ' : '') + zeile.name,
-      menge: Number(zeile.qty) || 1,
+      menge: _anzahl,                       // v556: gestrichene Menge, nicht die der Zeile
       betrag: betrag,
       grund: grund || 'ohne Angabe',
       /* v394: der per PIN gepruefte Name gewinnt - nur wenn keine PIN
