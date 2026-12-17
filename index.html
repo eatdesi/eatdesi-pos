@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v557</title>
+<title>eatDeSi POS v559</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -9472,7 +9472,16 @@ function belksBestellungUmwandeln(o, opts){
     });
 
     /* Liefergebuehr ist eine eigene Leistung, 19 %. */
-    var gebuehr = belksCentAus(Number(o.lieferGebuehr) || 0);
+    /* ═══ v559: DIESELBE GEBUEHR, ZWEI NAMEN ═══
+       In der ganzen Kasse heisst sie lieferFee - in der Bestellung,
+       im Archiv, in der Spalte `extra`. Nur hier hiess sie
+       lieferGebuehr. Eine Bestellung, die aus dem Archiv oder aus
+       Supabase zurueckkam (Storno, Nachsignatur, Nebengeraet), trug
+       die Gebuehr also mit, und der Umwandler sah sie trotzdem
+       nicht: Positionen 44,70, Zahlung 49,60, abgewiesen.
+       Beide Namen gelten. */
+    var _geb = (o.lieferGebuehr != null) ? o.lieferGebuehr : o.lieferFee;
+    var gebuehr = belksCentAus(Number(_geb) || 0);
     if(gebuehr > 0){
       var g = gebuehr * vorzeichen;
       positionen.push({ ItemID:id++, ProductLabel:"Liefergebuehr",
@@ -9823,9 +9832,15 @@ window.belksFispayBeleg = async function(bestellung, o){
   var um = belksBestellungUmwandeln(bestellung, { fispayTerminal: fispayTerminal });
   if(!um.urteil.gueltig){
     var erste = um.urteil.fehler[0];
-    throw new Error("Der Beleg geht nicht auf, es wurde nichts gesendet: "
+    var _f = new Error("Der Beleg geht nicht auf, es wurde nichts gesendet: "
       + erste.feld + " — " + erste.grund
       + (um.urteil.fehler.length > 1 ? " (und " + (um.urteil.fehler.length - 1) + " weitere)" : ""));
+    /* v559: Daran aendert kein Wiederholen etwas. Der Beleg hat die
+       Kasse nie verlassen - es fehlen Angaben. Wer das wie einen
+       Netzfehler behandelt, versucht es alle zwei Minuten neu, bis
+       zum Sankt-Nimmerleins-Tag, und blockiert dabei alle anderen. */
+    _f.unheilbar = true;
+    throw _f;
   }
   if(um.kartenBetragCent !== 0){
     /* Hierher kommt man nur noch mit einem FISPAY-Terminal. Dann
@@ -10384,18 +10399,25 @@ window.belksNachsigOffen = function(){
   var l = window.belksNachsigListe();
   return {
     gesamt: l.length,
-    sicher: l.filter(function(e){ return e && !e.ungewiss; }).length,
-    ungewiss: l.filter(function(e){ return e && e.ungewiss; }).length
+    sicher: l.filter(function(e){ return e && !e.ungewiss && !e.unheilbar; }).length,
+    ungewiss: l.filter(function(e){ return e && e.ungewiss; }).length,
+    /* v559: geht rechnerisch nicht auf - von selbst wird daraus nichts mehr. */
+    unheilbar: l.filter(function(e){ return e && e.unheilbar && !e.ungewiss; }).length
   };
 };
 
 /* Arbeitet die Warteschlange ab - einen nach dem anderen, aelteste
    zuerst, und haelt beim ersten Fehlschlag an. Weiterzumachen haette
    keinen Zweck: faellt einer wegen der Leitung durch, fallen alle
-   durch, und die Reihenfolge der Belege soll bleiben. */
+   durch, und die Reihenfolge der Belege soll bleiben.
+   v559: Ausnahme ist ein Beleg, der rechnerisch nicht aufgeht - der
+   wird uebersprungen, sonst haelt er alle anderen auf. */
 window.belksNachsigArbeiten = async function(){
   var l = window.belksNachsigListe();
-  var dran = l.filter(function(e){ return e && !e.ungewiss; });
+  /* v559: unheilbar = der Beleg geht rechnerisch nicht auf und hat
+     die Kasse nie verlassen. Er bleibt in der Liste und sichtbar,
+     aber kein Arbeiter versucht es noch einmal. */
+  var dran = l.filter(function(e){ return e && !e.ungewiss && !e.unheilbar; });
   if(!dran.length) return { getan: 0, offen: l.length };
 
   if(!(window.belksFiskal && window.belksFiskal.saleId)){
@@ -10424,10 +10446,18 @@ window.belksNachsigArbeiten = async function(){
           liste[k].versuche = (liste[k].versuche || 0) + 1;
           liste[k].letzterFehler = (err && err.message) || String(err);
           if(err && err.ungewiss) liste[k].ungewiss = true;
+          if(err && err.unheilbar) liste[k].unheilbar = true;
         }
       }
       belksNachsigSchreiben(liste);
-      break;
+      /* ═══ v559: EIN HOFFNUNGSLOSER FALL HAELT DIE SCHLANGE NICHT AUF ═══
+         Bis v558 brach der Arbeiter bei JEDEM Fehlschlag ab. Das ist
+         bei einer toten Leitung richtig - der naechste Beleg scheitert
+         genauso, und die Reihenfolge soll stehen bleiben. Bei einem
+         Beleg, der rechnerisch nicht aufgeht, ist es falsch: er wird
+         nie durchgehen und blockiert dann jeden Beleg hinter sich,
+         fuer immer. Also: ueberspringen und weitermachen. */
+      if(!(err && err.unheilbar)) break;
     }
   }
   return { getan: getan, offen: window.belksNachsigListe().length };
@@ -10985,7 +11015,8 @@ function FispayAbschlussBox(){
               fontSize:11, color:"#b71c1c", lineHeight:1.5, marginBottom:6, fontWeight:700 } },
       nachsig.gesamt + " Beleg(e) ohne TSE-Signatur."
         + (nachsig.sicher ? " " + nachsig.sicher + " werden von selbst nachsigniert." : "")
-        + (nachsig.ungewiss ? " " + nachsig.ungewiss + " müssen geprüft werden — bei FISPAY könnte schon etwas liegen." : "")),
+        + (nachsig.ungewiss ? " " + nachsig.ungewiss + " müssen geprüft werden — bei FISPAY könnte schon etwas liegen." : "")
+        + (nachsig.unheilbar ? " " + nachsig.unheilbar + " gehen rechnerisch nicht auf und werden nicht mehr von selbst versucht — der Ausfallvermerk auf dem Bon gilt." : "")),
     /*#__PURE__*/React.createElement("div", { style:{ display:"flex", gap:6 } },
       knopf("Preview", "👁 Vorschau", "#0277bd"),
       knopf("Close", "🔒 Tagesabschluss", "#455a64")),
@@ -31704,7 +31735,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v557"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v559"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -33542,8 +33573,21 @@ function App() {
           setTableOrders(p => p[tid] ? Object.assign({}, p, { [tid]: Object.assign({}, p[tid], { fispayVorgang: null }) }) : p);
         }
       } catch (e) { console.warn("FISPAY-Vorgang beim Teilzahlen:", e); }
+      /* ═══ v558: DAS TRINKGELD FEHLTE AUF DEM FISKALBELEG ═══
+         belksBestellungUmwandeln kann Trinkgeld, Liefergebuehr,
+         Rabatt, Gutschein und die Aufteilung - es hat sie nur nie
+         gesehen. Die Zahlstellen reichten einen Stummel weiter:
+         bonNr, total, payMethod, items, tableId. Der STORNO dagegen
+         reicht die ganze Bestellung weiter, und die traegt das
+         Trinkgeld. Am 17.12. ging deshalb eine Abholung mit 48,50
+         an die TSE, obwohl der Gast 49,00 zahlte - und die
+         Erstattung buchte 49,00 zurueck. Unterm Strich stand ein
+         Trinkgeld von MINUS 0,50, und der Barbestand der TSE lag
+         0,50 unter dem der Kasse.
+         Was der Gast gegeben hat, gehoert auf den Beleg. */
       try {
-        _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: orderTotal, payMethod: payMethod, items: gastItems, tableId: tid });   /* v469 */
+        _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: orderTotal, payMethod: payMethod, items: gastItems, tableId: tid,
+          trinkgeld: trinkgeld || 0, rabatt: rabatt || 0 });   /* v469; v558 */
       } catch (e) { console.warn("TSE Signatur Fehler (Teilzahlung):", e); }
 
       /* v512: Beim getrennten Zahlen ist gastNr eine Zahl ("Gast 3").
@@ -33693,7 +33737,11 @@ function App() {
         const _vorhandenTa = _echtTa(ta.bestellNr) || _echtTa(ta.bonNr);
         _bonNr = _vorhandenTa || await genNr();   // v357/v368/v372: siehe oben; v420: await
         let _tse = null;
-        try { _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: orderTotal, payMethod, items: ta.items, tableId: null },
+        /* v558: Trinkgeld, Liefergebuehr, Rabatt und Gutschein MUESSEN mit.
+           Siehe den Block ueber belksTeilzahlungRoh. */
+        try { _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: orderTotal, payMethod, items: ta.items, tableId: null,
+                trinkgeld: trinkgeld || 0, lieferGebuehr: _fee || 0,
+                rabatt: rabatt || 0, gutscheinBetrag: gutscheinBetrag || 0 },
                 { fispay: { vorgang: ta.fispayVorgang || null } }); } catch (e) { console.warn("TSE Signatur Fehler:", e); }   /* v550 */
         try { window.maybeOpenDrawer && window.maybeOpenDrawer(payMethod); } catch (e) {}
         setCompletedOrders(p => [...p, { ...ta, time: new Date(), tableId: null, label: "Takeaway" + (_taNr ? (" #" + _taNr) : ""), isTakeaway: true, orderType: (ta.customerStreet ? "Lieferung" : "Abholung"), payMethod, trinkgeld, rabatt, bonNr: _bonNr, total: orderTotal, tse: _tse, gutscheinBetrag: gutscheinBetrag||0, lieferFee: _fee }]);
@@ -33775,7 +33823,10 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
         let _tse = null;
         /* v550: Wurde beim Speichern schon ein Vorgang begonnen, wird
            er hier NUR abgeschlossen — kein zweiter Start. */
-        try { _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: orderTotal, payMethod, items: o.items, tableId: tid },
+        /* v558: Trinkgeld, Rabatt, Gutschein und die Aufteilung MUESSEN mit. */
+        try { _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: orderTotal, payMethod, items: o.items, tableId: tid,
+                trinkgeld: trinkgeld || 0, rabatt: rabatt || 0, gutscheinBetrag: gutscheinBetrag || 0,
+                splitDetails: (splitDetails && splitDetails.length) ? splitDetails : undefined },
                 { fispay: { vorgang: o.fispayVorgang || null } }); } catch (e) { console.warn("TSE Signatur Fehler:", e); }
         try { window.maybeOpenDrawer && window.maybeOpenDrawer(payMethod); } catch (e) {}
         setCompletedOrders(p => [...p, { ...o, time: new Date(), tableId: tid, payMethod, trinkgeld, rabatt, bonNr: _bonNr, total: orderTotal, tse: _tse, gutscheinBetrag: gutscheinBetrag||0,
@@ -43723,7 +43774,12 @@ function KdsProView({ tableOrders, takeaway, setTableOrders, completedOrders, se
       if (/ec|karte|card/i.test(pm)) pm = 'Karte'; else if (/bar|cash/i.test(pm)) pm = 'Bar';
       var _tse = null;
       try {
-        _tse = await window.TSE.signOrder({ bonNr: order.bonNr, total: order.total||0, payMethod: pm, items: order.items||[], tableId: order.tableId||null });
+        /* v558: die GANZE Bestellung, nicht ein Stummel - sie traegt
+           Trinkgeld, Gebuehr, Rabatt und Gutschein, genau wie beim
+           Storno. Nur die Zahlart wird vereinheitlicht. */
+        _tse = await window.TSE.signOrder(Object.assign({}, order, {
+          bonNr: order.bonNr, total: order.total||0, payMethod: pm,
+          items: order.items||[], tableId: order.tableId||null }));
       } catch(e){ console.warn('TSE (Online-Ausliefern) Fehler:', e); }
       if (!_tse) return;
       setCompletedOrders(function(list){
