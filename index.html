@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v556</title>
+<title>eatDeSi POS v557</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -9843,7 +9843,13 @@ window.belksFispayBeleg = async function(bestellung, o){
      bliebe ewig offen und blockierte jeden Tagesabschluss. */
   var vorgang = o.vorgang || null;
   var schluessel = (vorgang && vorgang.schluessel) || o.schluessel || belksBelegSchluessel();
-  var kassierer = (bestellung && bestellung.bediener) || o.bediener || undefined;
+  /* v557: Steht nichts an der Bestellung, gilt der Angemeldete.
+     Ein leerer Name bleibt leer - lieber kein Kassierer als ein
+     falscher. Auf 50 Zeichen gekuerzt, wie beim Tagesabschluss. */
+  var kassierer = (bestellung && bestellung.bediener) || o.bediener
+               || (typeof window.belksBediener === "function" ? window.belksBediener() : null)
+               || undefined;
+  if(kassierer) kassierer = String(kassierer).trim().slice(0, 50) || undefined;
   var beginn = (vorgang && vorgang.beginn) || belksJetztRfc3339();
 
   /* v541: Jede Nachricht wird im Ausgang vermerkt, BEVOR sie
@@ -31698,7 +31704,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v556"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v557"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -31979,6 +31985,18 @@ function App() {
     } catch(e) {}
     return LS.get("eatdesi_session", null);
   });
+  /* ═══ v557: WER KASSIERT HAT, GEHOERT AUF DEN FISKALBELEG ═══
+     FISPAY nimmt den Kassierer als OperatorID entgegen. Beim
+     Abbruch und beim Tagesabschluss ging er schon mit, beim BELEG
+     nicht - dort stand nie jemand, weil signOrder keinen Bediener
+     kennt. In DSFinV-K ist das ein eigenes Feld, und bei einer
+     Kassennachschau ist "wer hat kassiert" eine der ersten Fragen.
+     Die Kasse weiss es die ganze Zeit; sie hat es nur nicht gesagt. */
+  React.useEffect(function(){
+    window.belksBediener = function(){
+      return (loggedInUser && loggedInUser.name) || null;
+    };
+  }, [loggedInUser]);
   const [loginPin, setLoginPin] = useState("");
   const [loginError, setLoginError] = useState("");
   const [loginUser, setLoginUser] = useState(null); // im Login-Screen gewaehlter Mitarbeiter
