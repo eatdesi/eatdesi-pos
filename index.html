@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v573</title>
+<title>eatDeSi POS v574</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -20201,7 +20201,9 @@ function TableView({
   onNewTakeaway,
   floors,
   setFloors,
-  reservations
+  reservations,
+  onAlleSpeichern,   /* v574 */
+  sammelStand
 }) {
   /* Zustand fuer den Tischplan. Muss HIER stehen - in v241 war er
      versehentlich in einer anderen Ansicht gelandet, dadurch kannte der
@@ -20448,6 +20450,14 @@ function TableView({
       fontFamily: "inherit", fontWeight: 700, fontSize: 11.5, border: "1.5px solid " + rand,
       background: "#fff", color: farbe, whiteSpace: "nowrap" });
 
+    /* v574: Welche Tische tragen noch einen Entwurf? Das ist dieselbe
+       Frage, die die Farbe beantwortet (v573) - deshalb derselbe Helfer.
+       Gezaehlt wird ueber ALLE Tische, nicht nur den gezeigten Bereich:
+       der Knopf speichert auch alle. */
+    const _offen = Object.keys(orders || {}).filter(function(tid){
+      return window.belksTischOffen(orders[tid]);
+    });
+
     return React.createElement("div", { style: { padding: "4px 8px 8px" } },
       // ---- eine Zeile: Bereiche + Werkzeuge ----
       React.createElement("div", { style: { display: "flex", gap: 5, marginBottom: 6, flexWrap: "wrap", alignItems: "center" } },
@@ -20463,6 +20473,27 @@ function TableView({
           }, bx.icon + " " + bx.name + " " + bx.ids.length)
         ),
         React.createElement("div", { style: { flex: 1 } }),
+        /* ═══ v574: ALLE ROSA TISCHE AUF EINEN TIPPER ═══
+           Derselbe Vorgang wie "Speichern" unten in der Bestellung -
+           Belegnummer, TSE, Vorgangsbeginn, Entwurfsmarke weg - nur ohne
+           die Zettel fuer Kueche und Bar. Der Knopf steht nur da, wenn es
+           etwas zu speichern gibt, und verschwindet, sobald alles gruen
+           ist: ein Knopf ohne Wirkung ist schlimmer als keiner. */
+        (_offen.length > 0 || sammelStand) && React.createElement("button", {
+          onClick: () => { if (!sammelStand && onAlleSpeichern) onAlleSpeichern(); },
+          disabled: !!sammelStand,
+          style: Object.assign({}, miniKnopf("#ff9800", "#fff"), {
+            background: sammelStand ? "#bdbdbd" : "#ff9800",
+            border: "1.5px solid " + (sammelStand ? "#bdbdbd" : "#ff9800"),
+            cursor: sammelStand ? "default" : "pointer"
+          })
+        }, sammelStand
+             ? (sammelStand.fertig < sammelStand.gesamt
+                  ? "\u23F3 " + sammelStand.fertig + "/" + sammelStand.gesamt
+                  : (sammelStand.fehler
+                       ? "\u26A0\uFE0F " + sammelStand.fehler + " offen"
+                       : "\u2705 " + sammelStand.gesamt + " gespeichert"))
+             : "\uD83D\uDCBE Alle speichern (" + _offen.length + ")"),
         React.createElement("button", { onClick: () => { setPlanEdit(e => !e); setPlanWahl(null); },
           style: Object.assign({}, miniKnopf(planEdit ? C.green : "#ddd", planEdit ? "#fff" : "#666"),
                                { background: planEdit ? C.green : "#fff" })
@@ -32044,7 +32075,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v573"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v574"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -33587,7 +33618,13 @@ function App() {
      Kueche und Bar, Entwurfs-Marke weg, Eintrag in die TSE. Faellt eines
      davon aus, darf der Rest trotzdem durchlaufen: eine Bestellung, die
      die Kueche nie erreicht, waere der groessere Schaden. */
-  const belksBestellen = async (tid) => {
+  /* v574: opt.ohneBon laesst die Zettel fuer Kueche und Bar weg. Alles
+     andere bleibt: Belegnummer, TSE, Vorgangsbeginn, Entwurfsmarke weg.
+     Gedacht fuer das Sammelspeichern im Tischplan - und fuer Haeuser, die
+     am Kuechenschirm arbeiten und kein Papier wollen. Die Kueche sieht die
+     Artikel trotzdem, sie liest aus denselben Daten. */
+  const belksBestellen = async (tid, opt) => {
+    const _ohneBon = !!(opt && opt.ohneBon);
     const istTa = String(tid).startsWith("ta_");
     const taId = istTa ? parseInt(String(tid).replace("ta_", "")) : null;
     const quelle = istTa ? (takeaway.find(t => window.belksTaIst(t, taId)) || { items: [] })
@@ -33598,7 +33635,7 @@ function App() {
     const label = istTa ? belksTaLabel(quelle) : ("Tisch " + tid);
 
     // 1. Bons an Kueche und Bar - nur die neuen Artikel
-    try {
+    if (!_ohneBon) try {
       const speisen   = neue.filter(i => !istBar(i));
       const getraenke = neue.filter(i => istBar(i));
       /* v350: Der Bar-Bon meldet sich jetzt auch als 'bar' - sonst
@@ -33699,6 +33736,59 @@ function App() {
         fispayVorgang: _vorgang || alt.fispayVorgang || null   /* v550 */
       })});
     });
+  };
+
+  /* ═══ v574: ALLE OFFENEN TISCHE AUF EINMAL ═══
+     Im Betrieb stehen am Abend ein Dutzend rosa Tische: aufgenommen,
+     aber nicht gesendet. Jeden einzeln zu oeffnen und zu speichern
+     kostet Zeit, die niemand hat.
+
+     Dreierlei ist hier wichtig:
+     1. NACHEINANDER, nicht gleichzeitig. Jeder Tisch zieht eine
+        Belegnummer und spricht mit FISPAY. Zwoelf Laeufe nebeneinander
+        wuerden sich um denselben Zaehler streiten - genau der Fehler,
+        den v563 bei der Nachsignatur beseitigt hat.
+     2. Ein Riegel gegen den zweiten Tipper, solange der erste laeuft.
+     3. Faellt ein Tisch aus, laufen die uebrigen weiter. Ein haengender
+        Beleg darf nicht den ganzen Abend aufhalten (siehe v559).
+
+     belksBestellen liest den Tisch aus tableOrders. Das ist beim Lauf
+     der Stand von vorhin - fuer den Tisch, der gerade dran ist, aber
+     unberuehrt, weil die Schleife jeden nur einmal anfasst. */
+  const [sammelStand, setSammelStand] = useState(null);
+  const sammelLaeuft = React.useRef(false);
+
+  const belksOffeneTische = (stand) => {
+    const p = stand || tableOrders || {};
+    return Object.keys(p).filter(function(tid){
+      const o = p[tid];
+      return o && (o.items || []).some(function(i){ return i && i._entwurf; });
+    });
+  };
+
+  const belksAlleSpeichern = async () => {
+    if (sammelLaeuft.current) return;
+    const offen = belksOffeneTische();
+    if (!offen.length) return;
+    sammelLaeuft.current = true;
+    setSammelStand({ fertig: 0, gesamt: offen.length, fehler: 0 });
+    let fehler = 0;
+    try {
+      for (let i = 0; i < offen.length; i++) {
+        try {
+          await belksBestellen(offen[i], { ohneBon: true });
+        } catch (e) {
+          fehler++;
+          console.warn("Sammelspeichern Tisch " + offen[i] + ":", e);
+        }
+        setSammelStand({ fertig: i + 1, gesamt: offen.length, fehler: fehler });
+      }
+    } finally {
+      sammelLaeuft.current = false;
+      /* Das Ergebnis kurz stehen lassen - sonst sieht niemand, dass
+         etwas passiert ist, und schon gar nicht, dass etwas fehlte. */
+      setTimeout(function(){ setSammelStand(null); }, fehler ? 6000 : 1800);
+    }
   };
 
   /* v466: Die Liefergebuehr wird sofort in die Bestellung geschrieben, nicht
@@ -36313,7 +36403,9 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
     onNewTakeaway: () => setShowTaCustomerSearch(true),
     floors: floors,
     setFloors: setFloors,
-    reservations: reservations
+    reservations: reservations,
+    onAlleSpeichern: belksAlleSpeichern,   /* v574 */
+    sammelStand: sammelStand
   }), view === "order" && activeTable && /*#__PURE__*/React.createElement(OrderView, {
     tableId: activeTable,
     isTakeaway: isTakeaway,
