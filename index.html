@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v569</title>
+<title>eatDeSi POS v570</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -11101,6 +11101,49 @@ window.belksAbschlussTexte = function(e){
 
 /* v550: Der Schalter für den Vorgangsbeginn beim Speichern. Eigene
    Komponente, damit der Abschluss-Kasten nicht noch länger wird. */
+/* ═══════════════════════════════════════════════════════════════════
+   v570: DIE LETZTE TSE-EINSTELLUNG, DIE NOCH IM BACKUP STAND
+
+   "Dieses Geraet ist die Kasse fuer die TSE" entscheidet, ob hier
+   signiert wird. Das ist eine TSE-Frage, keine Sicherungsfrage - sie
+   stand nur deshalb unter Backup, weil dasselbe Geraet beide Rollen
+   traegt. Dass zwei Aufgaben auf einem Geraet liegen, heisst nicht,
+   dass ihre Schalter nebeneinander stehen muessen.
+   Gespeichert bleibt sie, wo sie war (belksSichKonf) - es zieht nur
+   die Bedienung um, nicht die Einstellung. */
+function TseKasseSchalter(){
+  var k = null;
+  try { k = window.belksSichKonf ? window.belksSichKonf() : null; } catch(e){ k = null; }
+  var _a = React.useState(!!(k && k.fiskal)), an = _a[0], setAn = _a[1];
+  var _m = React.useState(""), hinweis = _m[0], setHinweis = _m[1];
+  var haupt = !!(k && k.geraet && k.geraet === window._deviceId);
+  if(!haupt) return null;      /* ein Nebengeraet signiert ohnehin nicht */
+
+  function umschalten(){
+    var neuAn = !an;
+    try { window.belksSichKonfSetzen({ fiskal: neuAn }); } catch(e){}
+    try { window.belksSichInfoMelden({}); } catch(e){}
+    setAn(neuAn);
+    setHinweis(neuAn ? "\u2705 Dieses Ger\u00E4t wird die Kasse f\u00FCr die TSE."
+                     : "\u2139\uFE0F Dieses Ger\u00E4t sichert weiterhin, signiert aber nicht mehr.");
+  }
+
+  return /*#__PURE__*/React.createElement("div", {
+    style:{ display:"flex", alignItems:"flex-start", gap:9, marginBottom:10,
+            background:"#fff", border:"1px solid #c5e1a5", borderRadius:9, padding:"9px 11px" } },
+    /*#__PURE__*/React.createElement("button", { onClick: umschalten,
+      style:{ width:24, height:24, flexShrink:0, borderRadius:6, cursor:"pointer", padding:0,
+              display:"flex", alignItems:"center", justifyContent:"center", marginTop:1,
+              fontSize:14, fontWeight:900, lineHeight:1, fontFamily:"inherit",
+              border:"2px solid " + (an ? "#2e7d32" : "#bbb"),
+              background: an ? "#2e7d32" : "#fff", color:"#fff" } }, an ? "\u2713" : ""),
+    /*#__PURE__*/React.createElement("div", { style:{ fontSize:11.5, color:"#33691e", lineHeight:1.45 } },
+      /*#__PURE__*/React.createElement("b", null, "Dieses Ger\u00E4t ist die Kasse f\u00FCr die TSE"),
+      /*#__PURE__*/React.createElement("br", null),
+      "Die Belege werden hier signiert. Das Ger\u00E4t muss dann w\u00E4hrend der \u00D6ffnungszeiten eingeschaltet und im Lokal sein.",
+      hinweis ? /*#__PURE__*/React.createElement("div", { style:{ marginTop:5, fontWeight:700 } }, hinweis) : null));
+}
+
 function FispayStartSchalter(){
   var _a = React.useState(window.belksStartBeimSpeichernAn()), an = _a[0], setAn = _a[1];
   function um(){
@@ -19693,31 +19736,10 @@ function BackupView({ data, onRestore }) {
         style:{ background:"#e3f2fd", border:"1px solid #bbdefb", borderRadius:9,
                 padding:"9px 11px", marginBottom:10, fontSize:12, color:"#1565c0", lineHeight:1.6 } },
         "🔐 Die TSE wird im Menü „TSE Sicherung (KassenSichV)\u201C eingerichtet — Kopplung, Anmeldung, Schalter und Diagnose stehen dort."),
-      /* \u2550\u2550\u2550 v515: DIE ZWEITE ROLLE, ABSCHALTBAR \u2550\u2550\u2550
-         Normalerweise ist das Hauptgeraet auch die Kasse. Der Schalter
-         ist trotzdem da, weil ein Betrieb die beiden Aufgaben spaeter
-         trennen koennte - etwa wenn die TSE-App nur auf einem
-         bestimmten Geraet laeuft, die Sicherung aber auf dem Tablet
-         bleiben soll, das abends da ist. */
-      istDiesesGeraet && /*#__PURE__*/React.createElement("div", {
-        style:{ display:"flex", alignItems:"center", gap:9, marginBottom:10,
-                background:"#fff", border:"1px solid #c5e1a5", borderRadius:9, padding:"8px 10px" }
-      },
-        /*#__PURE__*/React.createElement("button", {
-          onClick: () => { sichSetzen({ fiskal: !sich.fiskal }); try { window.belksSichInfoMelden({}); } catch(e){}
-                           setSichMsg(sich.fiskal
-                             ? "\u2139\uFE0F Dieses Ger\u00E4t sichert weiterhin, wird aber nicht die Kasse f\u00FCr die TSE."
-                             : "\u2705 Dieses Ger\u00E4t wird auch die Kasse, sobald die TSE l\u00E4uft."); },
-          style:{ width:24, height:24, flexShrink:0, borderRadius:6, cursor:"pointer", padding:0,
-                  display:"flex", alignItems:"center", justifyContent:"center",
-                  fontSize:14, fontWeight:900, lineHeight:1, fontFamily:"inherit",
-                  border:"2px solid " + (sich.fiskal ? "#2e7d32" : "#bbb"),
-                  background: sich.fiskal ? "#2e7d32" : "#fff", color:"#fff" }
-        }, sich.fiskal ? "\u2713" : ""),
-        /*#__PURE__*/React.createElement("div", { style:{ fontSize:11.5, color:"#33691e", lineHeight:1.45 } },
-          /*#__PURE__*/React.createElement("b", null, "Dieses Ger\u00E4t ist die Kasse f\u00FCr die TSE"),
-          /*#__PURE__*/React.createElement("br", null),
-          "Die Belege werden hier signiert. Das Ger\u00E4t muss dann w\u00E4hrend der \u00D6ffnungszeiten eingeschaltet und im Lokal sein.")),
+      /* v570: Der Schalter "Kasse fuer die TSE" ist ins TSE-Menue
+         gezogen (TseKasseSchalter). Er stand hier, weil dasselbe
+         Geraet beide Rollen traegt - aber das ist kein Grund, eine
+         TSE-Einstellung unter "Backup" zu suchen. */
       /*#__PURE__*/React.createElement("div", { style:{ fontSize:12, color:"#33691e", marginBottom:6, fontWeight:700 } }, "Wohin gesichert wird:"),
       /* ═══ v552: DREI KNÖPFE, ZWEI VERHALTEN ═══
          "SD-Karte" und "Beides" taten dasselbe: belksDateiSpeichern
@@ -19745,9 +19767,10 @@ function BackupView({ data, onRestore }) {
       /*#__PURE__*/React.createElement("button", {
         onClick: tagJetztSichern,
         style:{ width:"100%", padding:10, borderRadius:10, border:"none", background:"#1b5e20", color:"#fff", fontWeight:700, fontSize:13 } },
-        "\uD83D\uDCBE Tag " + tag + " jetzt sichern (mit Z-Bericht)"),
+        "\uD83D\uDCBE 1. Vollst\u00E4ndige Tagessicherung " + tag + " jetzt ausf\u00FChren"),
       sichMsg && /*#__PURE__*/React.createElement("div", { style:{ fontSize:12, marginTop:8, color:"#1b5e20", whiteSpace:"pre-wrap", wordBreak:"break-word" } }, sichMsg),
       /*#__PURE__*/React.createElement("div", { style:{ fontSize:11, color:"#558b2f", marginTop:8, lineHeight:1.5 } },
+        "Dasselbe, was der Nachtlauf jede Nacht von selbst tut \u2014 hier von Hand, wenn du nicht warten willst. ",
         "Gesichert werden Bestellungen, Stornos und der Z-Bericht (Bar, Karte, MwSt.) als JSON, dazu der Z-Bericht als CSV. ",
         /*#__PURE__*/React.createElement("b", null, "Beide Kopien liegen im selben Tablet."),
         " Gegen Diebstahl, Sturz oder Feuer hilft nur eine Kopie au\u00DFer Haus \u2013 leg die Dateien regelm\u00E4\u00DFig in Google Drive."),
@@ -19758,9 +19781,17 @@ function BackupView({ data, onRestore }) {
 
     // ── v306: Tagesexport: nur bezahlte Bestellungen ────────────────────
     /*#__PURE__*/React.createElement("div", { style:{ background:"#e3f2fd", borderRadius:12, padding:14, marginBottom:12, border:"2px solid #90caf9" } },
-      /*#__PURE__*/React.createElement("div", { style:{ fontWeight:700, fontSize:13, marginBottom:6, color:"#0d47a1" } }, "\uD83D\uDCC5 Tagesexport \u2014 nur bezahlte Bestellungen"),
+      /*#__PURE__*/React.createElement("div", { style:{ fontWeight:700, fontSize:13, marginBottom:6, color:"#0d47a1" } }, "\uD83D\uDCC5 2. Einzelnen Tag oder Monat ausgeben"),
       /*#__PURE__*/React.createElement("div", { style:{ fontSize:12, color:"#555", marginBottom:10, lineHeight:1.5 } },
-        "Nur abgeschlossene, bezahlte Bestellungen \u2014 keine Kunden, keine Mitarbeiter, keine Einstellungen. Zum Ablegen auf SD-Karte, USB-Stick oder Google Drive."),
+        /* ═══ v570: ZWEI KNOEPFE, DIE GLEICH AUSSAHEN ═══
+           Oben "Tag jetzt sichern", hier "Tag speichern" - beide gross,
+           beide gruen-blau, beide "der Tag". Dass der eine alles sichert
+           und der andere einen Auszug ausgibt, stand nirgends. Jetzt
+           sind sie nummeriert und jeder sagt, was den anderen von ihm
+           unterscheidet. */
+        "Ein Auszug f\u00FCr den Steuerberater oder zum Nachsehen: nur bezahlte Bestellungen, ein frei w\u00E4hlbarer Tag oder ein ganzer Monat. ",
+        /*#__PURE__*/React.createElement("b", null, "Weniger als die Tagessicherung oben"),
+        " \u2014 ohne Stornos und ohne Z-Bericht, daf\u00FCr r\u00FCckwirkend f\u00FCr jeden Tag."),
       /*#__PURE__*/React.createElement("input", {
         type: "date", value: tag,
         onChange: e => { setTag(e.target.value); setTagMsg(""); },
@@ -19773,7 +19804,7 @@ function BackupView({ data, onRestore }) {
         /*#__PURE__*/React.createElement("button", {
           onClick: () => tagExport(tagOrders, tag, tag),
           style: { flex:2, padding:12, borderRadius:10, border:"none", background:"#1565c0", color:"#fff", cursor:"pointer", fontFamily:"inherit", fontWeight:700, fontSize:13.5 }
-        }, "\u2B07\uFE0F Tag speichern"),
+        }, "\u2B07\uFE0F Diesen Tag ausgeben"),
         /*#__PURE__*/React.createElement("button", {
           onClick: () => tagExport(monatOrders, "Monat " + String(tag).slice(0,7), String(tag).slice(0,7)),
           style: { flex:1, padding:12, borderRadius:10, border:"1.5px solid #1565c0", background:"#fff", color:"#1565c0", cursor:"pointer", fontFamily:"inherit", fontWeight:700, fontSize:13.5 }
@@ -31956,7 +31987,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v569"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v570"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -36881,6 +36912,7 @@ function TSESetupView() {
        auch sichert, ist eine andere Frage und steht dort weiter.
        Kopplung, Anmeldung, Probebeleg, Vorschau, Abschluss,
        Schalter, Ausgang und Diagnose - alles an einem Ort. */
+    R.createElement(TseKasseSchalter, null),
     R.createElement(FispayZustandBox, null),
 
     // EXPORT
