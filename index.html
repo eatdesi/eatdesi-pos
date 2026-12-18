@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v565</title>
+<title>eatDeSi POS v568</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -11205,8 +11205,20 @@ function FispayAbschlussBox(){
         + (nachsig.unheilbar ? " " + nachsig.unheilbar + " gehen rechnerisch nicht auf und werden nicht mehr von selbst versucht — der Ausfallvermerk auf dem Bon gilt." : "")),
     /*#__PURE__*/React.createElement("div", { style:{ display:"flex", gap:6 } },
       knopf("Preview", "👁 Vorschau", "#0277bd"),
-      knopf("Close", "🔒 Tagesabschluss " + tagKurz(offenerTag || (window.belksTagKeyJetzt ? window.belksTagKeyJetzt() : "")),
-            "#455a64", offenerTag)),
+      /* ═══ v567: NUR EIN KNOPF HEISST "ABSCHLUSS" ═══
+         Zwei Knoepfe mit demselben Namen laden dazu ein, beide zu
+         druecken. Am 18.12. ist genau das passiert: erst hier, dann
+         im Kassenbuch - der zweite verbrauchte eine Abschlussnummer
+         fuer einen leeren Tag. Der regulaere Weg ist das Kassenbuch;
+         es schliesst die Kasse UND die TSE in einem Zug.
+         Dieser Knopf bleibt als Nothilfe - aber nur, solange bei der
+         TSE wirklich ein Tag offen ist. */
+      offenerTag
+        ? knopf("Close", "🔒 TSE-Abschluss " + tagKurz(offenerTag), "#455a64", offenerTag)
+        : null),
+    !offenerTag && /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:10, color:"#777", marginTop:4, lineHeight:1.5 } },
+      "Bei der TSE ist kein Tag offen. Der Tagesabschluss läuft über das Kassenbuch — er schließt Kasse und TSE zusammen."),
     /* v550: Der Schalter für FTX-03. Aus, bis ein Tag damit gelaufen ist. */
     /*#__PURE__*/React.createElement(FispayStartSchalter, null),
     /*#__PURE__*/React.createElement("div", {
@@ -17599,7 +17611,21 @@ function KassenbuchView({ completedOrders, expenses, printerSettings, onReset })
       /*#__PURE__*/React.createElement("span", { style:{ fontSize:18 } }, "\u23F0"),
       /*#__PURE__*/React.createElement("div", null,
         /*#__PURE__*/React.createElement("div", { style:{ fontSize:12, fontWeight:700, color:"#e65100" } }, "Auto-Abschluss: täglich 04:00 Uhr"),
-        /*#__PURE__*/React.createElement("div", { style:{ fontSize:11, color:"#888" } }, lastAutoClose ? "Letzter Auto-Abschluss: " + belksAutoCloseText(lastAutoClose) : "Noch kein Auto-Abschluss")
+        /*#__PURE__*/React.createElement("div", { style:{ fontSize:11, color:"#888" } }, lastAutoClose ? "Letzter Auto-Abschluss: " + belksAutoCloseText(lastAutoClose) : "Noch kein Auto-Abschluss"),
+        /* v566: Warum der Nachtlauf nichts getan hat. Ohne diese Zeile
+           sieht man nur, dass nichts passiert — nicht, dass es Absicht war. */
+        (function(){
+          var g = null;
+          try { g = LS.get("eatdesi_autoclose_grund", null); } catch(e){}
+          if(!g || !g.grund) return null;
+          var tage = (g.tage || []).map(function(k){
+            var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(k)); return m ? (m[3]+"."+m[2]+".") : String(k); });
+          return /*#__PURE__*/React.createElement("div", {
+            style:{ fontSize:11, color:"#b71c1c", marginTop:4, lineHeight:1.5, fontWeight:700 } },
+            "Der Nachtlauf hat bewusst nichts gebucht: " + g.grund
+              + (tage.length ? " (" + tage.join(", ") + ")." : ".")
+              + " Welcher Tag wie abgeschlossen wird, entscheidest du — über den Abschluss-Knopf.");
+        })()
       )
     ),
 
@@ -19148,6 +19174,12 @@ function belksAutoCloseText(wert){
   var s = String(wert || '');
   if(!s) return '\u2013';
   if(/^\d{1,2}\.\d{1,2}\.\d{4}$/.test(s)) return s;          // schon lesbar
+  /* v568: Seit v565 wird der Geschaeftstag als 2026-12-17 gemerkt.
+     new Date() macht daraus einen Zeitpunkt, und die Anzeige hing
+     eine erfundene Uhrzeit an: "17.12.2026, 01:00:00". Ein
+     Geschaeftstag hat keine Uhrzeit. */
+  var iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if(iso) return iso[3] + '.' + iso[2] + '.' + iso[1];
   var d = new Date(s);
   if(isFinite(d.getTime())) return d.toLocaleString('de-DE');
   return s;                                                   // lieber roh als "Invalid Date"
@@ -31922,7 +31954,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v565"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v568"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -32637,9 +32669,19 @@ function App() {
       if (!_offen.length) {
         /* Nichts Altes da - nur vormerken, sonst rechnet das jede Minute neu. */
         try { LS.set("eatdesi_last_autoclose", vorTag); } catch(e){}
+        try { LS.set("eatdesi_autoclose_grund", null); } catch(e){}   /* v566 */
         return;
       }
-      if (_offen.length > 1) return;                    /* mehrere Tage: der Wirt entscheidet */
+      if (_offen.length > 1) {
+        /* ═══ v566: SCHWEIGEN IST HIER DAS FALSCHE ═══
+           Der Riegel ist richtig - aber wer nur sieht, dass nichts
+           passiert, haelt die Kasse fuer kaputt. Am 18.12. stand
+           genau das: v565 lief, der Nachtlauf tat nichts, und nirgends
+           stand warum. Also hinschreiben. */
+        try { LS.set("eatdesi_autoclose_grund",
+                     { grund: "mehrere Tage offen", tage: _offen, stand: new Date().toISOString() }); } catch(e){}
+        return;
+      }
 
       const yIso  = _offen[0];
       const yKey  = isoZuDe(yIso);
@@ -32771,6 +32813,7 @@ function App() {
       setCompletedOrders(_bleiben);
       setExpenses(_ausgBleibt);
       LS.set("eatdesi_last_autoclose", todayKey);
+      try { LS.set("eatdesi_autoclose_grund", null); } catch(e){}      /* v566 */
       console.log("Nachtlauf: Tagesabschluss durchgeführt für", yKey,
                   "— offen geblieben:", _bleiben.length, "Bestellung(en) des laufenden Tages");
     };
@@ -34664,9 +34707,29 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
        der laufende Geschaeftstag - ein Abschluss von Hand wird
        abends oder nachts vor 04:00 gemacht, und dann ist der
        laufende Tag genau der, der zu Ende geht. */
+    /* ═══ v567: EIN ABSCHLUSS, EIN TAG — AUF BEIDEN SEITEN ═══
+       Bis v566 nahm dieser Knopf immer den LAUFENDEN Geschaeftstag,
+       der Nachtlauf dagegen den Tag, der offen ist. Wer morgens um
+       09:00 den Vortag abschliesst, bekam zwei verschiedene Tage:
+       die TSE den 17., das Archiv der Kasse den 18. — und dazu einen
+       zweiten, leeren TSE-Abschluss, der nur eine Nummer verbraucht.
+       Am 16.12. stand genau so eine Nr. 3 mit 0 Belegen.
+       Jetzt bestimmt eine Stelle den Tag, und beide Seiten nehmen ihn. */
+    var _abTag = (function(){
+      try {
+        var laufend = belksTagKey(new Date());
+        var tage = {};
+        (completedOrders || []).forEach(function(o){
+          try { var k = belksTagKey(o && o.time); if (k) tage[k] = true; } catch(e){}
+        });
+        var alle = Object.keys(tage).sort();
+        /* Der aelteste Tag, der noch offen liegt - sonst der laufende. */
+        return alle.length ? alle[0] : laufend;
+      } catch(e){ return belksTagKey(new Date()); }
+    })();
     try {
       if (window.belksFispayTagSchliessen) {
-        window.belksFispayTagSchliessen(undefined, 'Hand');   // undefined = laufender Geschäftstag
+        window.belksFispayTagSchliessen(_abTag, 'Hand');
       }
     } catch (e) { console.warn('FISPAY-Tagesabschluss nicht gestartet:', e); }
 
@@ -34700,14 +34763,30 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
       if (_offen.length) console.log('Tagesabschluss: ' + _offen.length + ' offene KDS-Karten geschlossen');
     } catch(e) { console.warn('KDS-Abschluss:', e); }
     // 1) lokal archivieren + leeren
-    const key = new Date().toLocaleDateString("de-DE");
+    /* v567: Der Archiv-Eintrag traegt den Tag, der geschlossen wird -
+       nicht den, an dem jemand auf den Knopf drueckt. */
+    const key = (function(){
+      var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(_abTag || ""));
+      return m ? (m[3] + "." + m[2] + "." + m[1]) : new Date().toLocaleDateString("de-DE");
+    })();
+    /* Und nur die Bestellungen dieses Tages. Was zu einem spaeteren
+       Geschaeftstag gehoert, bleibt liegen - sonst stuende es unter
+       dem falschen Datum im Archiv und im Z-Bon. */
+    const _abDavon = (completedOrders || []).filter(function(o){
+      try { return belksTagKey(o && o.time) === _abTag; } catch(e){ return true; } });
+    const _abRest  = (completedOrders || []).filter(function(o){
+      try { return belksTagKey(o && o.time) !== _abTag; } catch(e){ return false; } });
+    const _abAusg  = (expenses || []).filter(function(e){
+      try { return belksTagKey(e && e.time) === _abTag; } catch(x){ return true; } });
+    const _abAusgRest = (expenses || []).filter(function(e){
+      try { return belksTagKey(e && e.time) !== _abTag; } catch(x){ return false; } });
     const arch = LS.get("eatdesi_archive", []) || [];
     /* v548: mit Zeitstempel. Treffen beim Abgleich zwei Eintraege
        desselben Geschaeftstags von zwei Geraeten aufeinander, ist das
        die einzige Angabe, an der sich entscheiden laesst, welcher der
        neuere ist. Ohne sie galt dieser Eintrag als uralt und verlor
        gegen jeden anderen. */
-    arch.push({ date: key, orders: completedOrders, expenses: expenses,
+    arch.push({ date: key, orders: _abDavon, expenses: _abAusg,
                 time: new Date().toISOString() });
     LS.set("eatdesi_archive", arch);
     /* ═══ v307: TAGESEXPORT ZUERST ═══
@@ -34722,7 +34801,7 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
       if (!window.belksIstSicherungsGeraet()) {
         console.log('Tagesexport: dieses Geraet ist nicht das Sicherungsgeraet - Datei wird dort geschrieben');
       } else {
-      const erg = belksTagSichern(completedOrders, key, belksDeZuIso(key), function (txt) {
+      const erg = belksTagSichern(_abDavon, key, belksDeZuIso(key), function (txt) {
         /* Schreiben doch fehlgeschlagen -> Merkzettel wieder setzen, damit
            die Startseite morgen erinnert. */
         try { belksExportOffenSetzen(key); } catch (e2) {}
@@ -34739,8 +34818,13 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
               "sp\u00E4ter in Chrome gesichert werden kann.");
       }
     } catch (e) { console.warn("Tagesexport:", e); }
-    setCompletedOrders([]);
-    setExpenses([]);
+    /* v567: Was zu einem spaeteren Geschaeftstag gehoert, bleibt. */
+    setCompletedOrders(_abRest);
+    setExpenses(_abAusgRest);
+    /* v567: Damit der Nachtlauf weiss, dass dieser Tag zu ist - sonst
+       versucht er ihn in der Nacht ein zweites Mal. */
+    try { LS.set("eatdesi_last_autoclose", _abTag); } catch(e){}
+    try { LS.set("eatdesi_autoclose_grund", null); } catch(e){}
     setTableOrders({});      // alle Tische ebenfalls leeren
     setTakeaway([]);
     LS.set("eatdesi_tableorders", {});
