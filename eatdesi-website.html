@@ -416,18 +416,31 @@ footer .fl:hover{color:var(--akzent)}
 .kat-grpname{font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;
   color:var(--akzent);margin:0 0 7px 2px}
 .kat-liste{display:flex;flex-direction:column}
-.kat-zeile{display:flex;align-items:center;gap:9px;padding:9px 10px;background:var(--flaeche);
-  border:1px solid var(--line);border-radius:11px;margin-bottom:6px;
+/* ═══ v532: DER GRIFF WAR ZU KLEIN ═══
+   Er war 30x19 Pixel gross, in einer 65 Pixel hohen Zeile. Das
+   Trefferfenster betrug also plus/minus 9 Pixel - mit der Maus machbar,
+   mit dem Finger nicht. Wer danebentippte, scrollte die Seite, und das
+   Ziehen sah aus, als waere es kaputt. Es war nie die Logik.
+   Jetzt deckt der Griff die ganze Zeilenhoehe ab und ist 48 Pixel
+   breit; das entspricht der ueblichen Mindestgroesse fuer Fingertippen.
+   touch-action:none bleibt bewusst NUR auf dem Griff - sonst liesse
+   sich die lange Liste nicht mehr durch Wischen scrollen. */
+.kat-zeile{display:flex;align-items:stretch;gap:9px;padding:0 10px 0 0;background:var(--flaeche);
+  border:1px solid var(--line);border-radius:11px;margin-bottom:6px;min-height:56px;
   transition:transform .14s ease, box-shadow .14s ease}
 .kat-zeile.zieht{box-shadow:0 8px 22px rgba(22,38,63,.18);border-color:var(--akzent);
   position:relative;z-index:5;transition:none}
-.kat-griff{flex:0 0 30px;text-align:center;font-size:19px;color:var(--paper-2);cursor:grab;
-  touch-action:none;user-select:none;-webkit-user-select:none;line-height:1}
-.kat-zeile.zieht .kat-griff{cursor:grabbing}
-.kat-name{flex:1;font-size:14px;font-weight:700;color:var(--cream);line-height:1.3}
+.kat-griff{flex:0 0 48px;display:flex;align-items:center;justify-content:center;
+  align-self:stretch;min-height:48px;font-size:20px;color:var(--paper-2);cursor:grab;
+  touch-action:none;user-select:none;-webkit-user-select:none;
+  background:rgba(22,38,63,.04);border-right:1px solid var(--line);
+  border-radius:10px 0 0 10px}
+.kat-zeile.zieht .kat-griff{cursor:grabbing;background:rgba(232,120,30,.14)}
+.kat-name{flex:1;font-size:14px;font-weight:700;color:var(--cream);line-height:1.3;
+  display:flex;flex-direction:column;justify-content:center;padding:8px 0}
 .kat-anz{display:block;font-size:11.5px;font-weight:400;color:var(--paper-2);margin-top:1px}
 .kat-vk{display:inline-block;font-size:11.5px;font-weight:700;color:var(--akzent);margin-top:1px}
-.kat-pfeile{display:flex;flex-direction:column;gap:3px;flex:0 0 32px}
+.kat-pfeile{display:flex;flex-direction:column;gap:3px;flex:0 0 32px;justify-content:center}
 .kat-pfeile button{width:32px;height:21px;border:1px solid var(--line);background:none;
   border-radius:6px;cursor:pointer;color:var(--cream);font-size:9px;line-height:1;
   font-family:inherit;padding:0}
@@ -2137,6 +2150,30 @@ async function placeOrder(){
   // ⭐ Punkte einlösen (falls gewählt & berechtigt)
   const _redeem=computeRedeem(sub);
   if(_redeem){ items.push({name:'⭐ Punkte-Rabatt ('+_redeem.use+' P.)',nr:'',qty:1,price:-_redeem.val,taxRate:'food',options:[],note:''}); }
+  /* ═══════════════════════════════════════════════════════════════════
+     v532: DIE LIEFERGEBUEHR STAND NUR IM GESAMTBETRAG
+
+     Bisher: items = Warenkorb (+ Punkte-Rabatt), total = sub + fee -
+     rabatt. Die Gebuehr war damit NIRGENDS ausser in der Summe. Die
+     Kasse konnte sie nicht wiederfinden - nicht in den Positionen,
+     nicht in einer Spalte.
+
+     Folgen am 18.12. bei einer Lieferung Zone 1 ueber 160,35:
+       Positionen 157,85, Zahlung 160,35 - 2,50 fehlten.
+       FISPAY weist einen Beleg ab, der nicht aufgeht: TSE-AUSFALL.
+       Auf dem Bon stand keine Gebuehrenzeile, der Gast konnte nicht
+       nachrechnen, warum er mehr zahlt als die Artikel kosten.
+
+     Jetzt geht sie als eigene Position mit. Damit stimmt die Summe
+     der Positionen wieder mit dem Gesamtbetrag ueberein, die Kasse
+     druckt die Zeile von selbst, und die TSE nimmt den Beleg an.
+
+     19 % (taxRate 'drink'): Die Lieferung ist eine eigene Leistung
+     zum vollen Satz. Genau so hat die TSE die Gebuehr auch bei den
+     Telefon-Lieferungen der Kasse gebucht - Beleg R-000030 zeigt
+     2,90 EUR auf 19 %. Beide Wege sind damit gleich.
+     ═══════════════════════════════════════════════════════════════════ */
+  if(isDeliv && fee>0){ items.push({name:'Liefergebühr'+(z.name?' '+z.name:''),nr:'',qty:1,price:fee,taxRate:'drink',options:[],note:''}); }
   const total=Math.max(0, sub+fee-(_redeem?_redeem.val:0));
   const addr=isDeliv?`${street}, ${zip} ${city}`:'';
   // Bestellweg-Text (mit gewähltem Ortsteil zur Kontrolle im POS)
