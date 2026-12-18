@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v571</title>
+<title>eatDeSi POS v573</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -20168,6 +20168,33 @@ function ReservationView({ floors, reservations, onAdd, onDelete }) {
   );
 }
 
+/* ═══ v573: DIE FARBE DES TISCHES SAGTE DAS FALSCHE ═══
+   Gruen hing an order.saved. Dieses Feld setzt aber nur saveOrder -
+   also der Knopf "BON", der die Zwischenrechnung zeigt. "Speichern"
+   (belksBestellen) schickt die Bons an Kueche und Bar, beginnt den
+   Vorgang und loescht die Entwurfsmarken - setzte saved aber nie.
+   Ein gespeicherter Tisch blieb deshalb rosa, obwohl die Kueche
+   laengst produzierte; ein Tisch, an dem nur jemand auf die
+   Zwischenrechnung geschaut hatte, wurde gruen. Und weil updateOrder
+   saved nicht zuruecksetzt, blieb er auch gruen, wenn danach neue
+   Artikel dazukamen, die niemand gesendet hatte.
+
+   Die Farbe beantwortet jetzt die einzige Frage, die im Betrieb
+   zaehlt: Hat die Kueche alles, was auf dem Tisch steht?
+     rosa  = da liegt ein Entwurf, der noch nicht gesendet ist
+     gruen = alles gesendet
+   saved traegt nur noch die kleine Marke "BON" - die Zwischenrechnung
+   wurde gedruckt. */
+window.belksTischOffen = function(order){
+  var items = (order && order.items) || [];
+  for(var i = 0; i < items.length; i++){ if(items[i] && items[i]._entwurf) return true; }
+  return false;
+};
+window.belksTischGesendet = function(order){
+  var items = (order && order.items) || [];
+  return items.length > 0 && !window.belksTischOffen(order);
+};
+
 function TableView({
   orders,
   onSelect,
@@ -20301,14 +20328,15 @@ function TableView({
     const order = orders[t.id];
     const has = order?.items?.length > 0;
     const saved = order?.saved;
+    const gesendet = window.belksTischGesendet(order);   /* v573 */
     const total = has ? order.items.reduce((s, i) => s + i.finalPrice * i.qty, 0) : 0;
     const tableRes = todayRes.filter(r => String(r.tableId) === String(t.id));
     return /*#__PURE__*/React.createElement("div", {
       key: t.id,
       onClick: () => onSelect(t.id),
       style: {
-        background: saved ? "#e8f5e9" : has ? "#fce4ec" : "#fff",
-        border: `2px solid ${saved ? C.green : has ? C.pink : tableRes.length > 0 ? C.orange : "#ddd"}`,
+        background: gesendet ? "#e8f5e9" : has ? "#fce4ec" : "#fff",
+        border: `2px solid ${gesendet ? C.green : has ? C.pink : tableRes.length > 0 ? C.orange : "#ddd"}`,
         borderRadius: 10,
         padding: "10px 6px",
         cursor: "pointer",
@@ -20316,11 +20344,11 @@ function TableView({
         boxShadow: "0 1px 4px #0001"
       }
     }, /*#__PURE__*/React.createElement("div", {
-      style: { fontSize: 11, fontWeight: 700, color: saved ? C.green : has ? C.pink : "#888" }
+      style: { fontSize: 11, fontWeight: 700, color: gesendet ? C.green : has ? C.pink : "#888" }
     }, "T", t.id), tableRes.length > 0 && !has && /*#__PURE__*/React.createElement("div", { style: { fontSize: 8, color: C.orange, fontWeight: 700, marginTop: 1, lineHeight: 1.1 } },
       "📅 ", tableRes[0].time
     ), has ? /*#__PURE__*/React.createElement(React.Fragment, null,
-      /*#__PURE__*/React.createElement("div", { style: { color: saved ? C.green : C.pink, fontSize: 10, fontWeight: 700, marginTop: 3 } }, fmt(total)),
+      /*#__PURE__*/React.createElement("div", { style: { color: gesendet ? C.green : C.pink, fontSize: 10, fontWeight: 700, marginTop: 3 } }, fmt(total)),
       saved && /*#__PURE__*/React.createElement("div", { style: { fontSize: 9, color: C.green } }, "✓ BON")
     ) : tableRes.length === 0 && /*#__PURE__*/React.createElement("div", { style: { color: "#ccc", fontSize: 9, marginTop: 3 } }, "frei"));
   };
@@ -20479,7 +20507,7 @@ function TableView({
                 if (!t) return null;
                 const order = orders[t.id];
                 const has = order?.items?.length > 0;
-                const saved = order?.saved;
+                const saved = window.belksTischGesendet(order);   /* v573: siehe oben */
                 const res = todayRes.filter(r => String(r.tableId) === String(t.id));
                 const total = has ? order.items.reduce((s2, i) => s2 + i.finalPrice * i.qty, 0) : 0;
                 const gewaehlt = planEdit && planWahl && planWahl.ri === ri && planWahl.ci === ci;
@@ -20508,7 +20536,7 @@ function TableView({
       ),
       // ---- Legende: klein, unter dem Plan ----
       React.createElement("div", { style: { display: "flex", gap: 10, marginTop: 6, flexWrap: "wrap", justifyContent: "center" } },
-        [["#fff", "#ddd", "Frei"], ["#fce4ec", C.pink, "Belegt"], ["#e8f5e9", C.green, "BON"], ["#fff8e1", C.orange, "Reserviert"]].map(([bg, border, label]) =>
+        [["#fff", "#ddd", "Frei"], ["#fce4ec", C.pink, "Entwurf"], ["#e8f5e9", C.green, "Gesendet"], ["#fff8e1", C.orange, "Reserviert"]].map(([bg, border, label]) =>
           React.createElement("div", { key: label, style: { display: "flex", alignItems: "center", gap: 3, fontSize: 9.5 } },
             React.createElement("div", { style: { width: 11, height: 11, background: bg, border: "2px solid " + border, borderRadius: 3 } }),
             React.createElement("span", { style: { color: "#999" } }, label)
@@ -32016,7 +32044,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v571"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v573"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -34095,9 +34123,12 @@ function App() {
         let _tse = null;
         /* v558: Trinkgeld, Liefergebuehr, Rabatt und Gutschein MUESSEN mit.
            Siehe den Block ueber belksTeilzahlungRoh. */
-        try { _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: orderTotal, payMethod, items: ta.items, tableId: null,
+        /* v572: Auch hier die ganze Bestellung - derselbe Grund. */
+        try { _tse = await window.TSE.signOrder(Object.assign({}, ta, {
+                bonNr: _bonNr, total: orderTotal, payMethod, items: ta.items, tableId: null,
                 trinkgeld: trinkgeld || 0, lieferGebuehr: _fee || 0,
-                rabatt: rabatt || 0, gutscheinBetrag: gutscheinBetrag || 0 },
+                storniert: false, gutscheinVerkauf: false,
+                rabatt: rabatt || 0, gutscheinBetrag: gutscheinBetrag || 0 }),
                 { fispay: { vorgang: ta.fispayVorgang || null } }); } catch (e) { console.warn("TSE Signatur Fehler:", e); }   /* v550 */
         try { window.maybeOpenDrawer && window.maybeOpenDrawer(payMethod); } catch (e) {}
         setCompletedOrders(p => [...p, { ...ta, time: new Date(), tableId: null, label: "Takeaway" + (_taNr ? (" #" + _taNr) : ""), isTakeaway: true, orderType: (ta.customerStreet ? "Lieferung" : "Abholung"), payMethod, trinkgeld, rabatt, bonNr: _bonNr, total: orderTotal, tse: _tse, gutscheinBetrag: gutscheinBetrag||0, lieferFee: _fee }]);
@@ -34179,10 +34210,24 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
         let _tse = null;
         /* v550: Wurde beim Speichern schon ein Vorgang begonnen, wird
            er hier NUR abgeschlossen — kein zweiter Start. */
-        /* v558: Trinkgeld, Rabatt, Gutschein und die Aufteilung MUESSEN mit. */
-        try { _tse = await window.TSE.signOrder({ bonNr: _bonNr, total: orderTotal, payMethod, items: o.items, tableId: tid,
+        /* ═══ v572: EIN TISCH KANN EINE LIEFERUNG SEIN ═══
+           v558 hat die Liefergebuehr nur beim Takeaway mitgegeben - ein
+           Tisch hat ja keine. Eine Webshop-Lieferung landet aber als
+           TISCH ("Lieferung Zone 1"), und die hat eine. Am 18.12. ging
+           so eine Bestellung mit 157,85 an die TSE, obwohl der Gast
+           160,35 zahlte: 2,50 Zonengebuehr fehlten, der Beleg ging
+           nicht auf, Ausfallvermerk.
+           Statt zu raten, welches Feld der Webshop benutzt, geht jetzt
+           die GANZE Bestellung mit - wie beim Online-Weg seit v558.
+           Was die Kasse an ihr gespeichert hat, sieht der Umwandler
+           auch. Die bekannten Felder werden darueber hinaus
+           ausdruecklich gesetzt, damit sie nicht von einem alten Wert
+           an der Bestellung ueberschrieben werden. */
+        try { _tse = await window.TSE.signOrder(Object.assign({}, o, {
+                bonNr: _bonNr, total: orderTotal, payMethod, items: o.items, tableId: tid,
                 trinkgeld: trinkgeld || 0, rabatt: rabatt || 0, gutscheinBetrag: gutscheinBetrag || 0,
-                splitDetails: (splitDetails && splitDetails.length) ? splitDetails : undefined },
+                storniert: false, gutscheinVerkauf: false,
+                splitDetails: (splitDetails && splitDetails.length) ? splitDetails : undefined }),
                 { fispay: { vorgang: o.fispayVorgang || null } }); } catch (e) { console.warn("TSE Signatur Fehler:", e); }
         try { window.maybeOpenDrawer && window.maybeOpenDrawer(payMethod); } catch (e) {}
         setCompletedOrders(p => [...p, { ...o, time: new Date(), tableId: tid, payMethod, trinkgeld, rabatt, bonNr: _bonNr, total: orderTotal, tse: _tse, gutscheinBetrag: gutscheinBetrag||0,
