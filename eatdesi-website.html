@@ -2173,7 +2173,10 @@ async function placeOrder(){
      Telefon-Lieferungen der Kasse gebucht - Beleg R-000030 zeigt
      2,90 EUR auf 19 %. Beide Wege sind damit gleich.
      ═══════════════════════════════════════════════════════════════════ */
-  if(isDeliv && fee>0){ items.push({name:'Liefergebühr'+(z.name?' '+z.name:''),nr:'',qty:1,price:fee,taxRate:'drink',options:[],note:''}); }
+  /* Die Kasse erkennt den vollen Satz an taxRate === 'drinks' (Mehrzahl).
+     Mit 'drink' fiel die Zeile durch und landete auf 7 % - Beleg
+     R-000044 vom 18.12. zeigte 18,50 vollstaendig auf 7 %. */
+  if(isDeliv && fee>0){ items.push({name:'Liefergebühr'+(z.name?' '+z.name:''),nr:'',qty:1,price:fee,taxRate:'drinks',options:[],note:''}); }
   const total=Math.max(0, sub+fee-(_redeem?_redeem.val:0));
   const addr=isDeliv?`${street}, ${zip} ${city}`:'';
   // Bestellweg-Text (mit gewähltem Ortsteil zur Kontrolle im POS)
