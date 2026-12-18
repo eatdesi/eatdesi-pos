@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v570</title>
+<title>eatDeSi POS v571</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -13580,6 +13580,34 @@ function fmtD(d){
            x.getFullYear();
   } catch(e){ return ""; }
 }
+/* ═══════════════════════════════════════════════════════════════════
+   v571: AUF DEM BON STANDEN ZWEI UHRZEITEN
+
+   Oben "Datum: 18.12.2026 14:11" - die Uhr an der Wand.
+   Unten "Beginn: 2026-12-18T13:11:46.000Z" - dieselbe Sekunde, aber
+   in UTC, wie die TSE sie speichert. Im Winter eine Stunde frueher,
+   im Sommer zwei. Wer den Bon liest, sieht zwei Zeiten und muss
+   raten, welche gilt.
+
+   Die TSE rechnet weiter in UTC - daran wird nichts geaendert, die
+   Signatur deckt genau diese Werte. Gedruckt wird aber, was der Gast
+   und der Pruefer mit der Uhr vergleichen koennen: Ortszeit. Dass
+   die Kasse in UTC speichert, steht einmal klein darunter. */
+function belksTseZeitText(iso){
+  try {
+    if(!iso) return "";
+    var d = new Date(iso);
+    if(isNaN(d.getTime())) return String(iso);      /* lieber roh als falsch */
+    return String(d.getDate()).padStart(2,'0') + '.'
+         + String(d.getMonth()+1).padStart(2,'0') + '.'
+         + d.getFullYear() + ' '
+         + String(d.getHours()).padStart(2,'0') + ':'
+         + String(d.getMinutes()).padStart(2,'0') + ':'
+         + String(d.getSeconds()).padStart(2,'0');
+  } catch(e){ return String(iso || ""); }
+}
+window.belksTseZeitText = belksTseZeitText;
+
 // Zeit formatieren: HH:MM
 function fmtT(d){
   try {
@@ -14723,8 +14751,9 @@ function printBon(title, lines, label, bonNr, now, deliveryInfo, printerCfg, tse
       ${_ausfall ? "" : `<div>TA-Nr: ${tse.txNumber} · Sig-Zähler: ${tse.sigCounter}</div>`}
       ${_ausfall ? "" : `<div>Serien-Nr: ${tse.serial}</div>`}
       ${_echteTse && tse.clientId ? `<div>Kassen-Nr: ${tse.clientId}</div>` : ""}
-      ${_echteTse && tse.timeStart ? `<div>Beginn: ${tse.timeStart}</div>` : ""}
-      <div>${_echteTse ? 'Ende' : 'Zeit'}: ${tse.timeEnd||tse.timeStart||""}</div>
+      ${_echteTse && tse.timeStart ? `<div>Beginn: ${belksTseZeitText(tse.timeStart)}</div>` : ""}
+      <div>${_echteTse ? 'Ende' : 'Zeit'}: ${belksTseZeitText(tse.timeEnd||tse.timeStart||"")}</div>
+      ${_echteTse ? `<div style="color:#666">Zeiten in Ortszeit · die TSE speichert sie in UTC</div>` : ""}
       ${_echteTse && tse.algorithm ? `<div>Verfahren: ${tse.algorithm}${tse.zeitformat ? ' · ' + tse.zeitformat : ''}</div>` : ""}
       ${_ausfall ? "" : `<div style="word-break:break-all">Sig: ${_echteTse ? (tse.signature||"") : (tse.signature||"").slice(0,64)}</div>`}
       ${(tse.qrBild && !_ausfall) ? `<div style="text-align:center;margin-top:5px"><img src="${tse.qrBild}" style="width:150px;height:150px"></div>` : ""}
@@ -31987,7 +32016,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v570"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v571"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
