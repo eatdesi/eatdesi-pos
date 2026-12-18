@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v559</title>
+<title>eatDeSi POS v565</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -10147,6 +10147,8 @@ window.belksAbschlussFehlerGemerkt = function(){
 
 /* Der Geschaeftstag VOR dem laufenden. Eine Millisekunde vor dessen
    Beginn liegt im vorigen - das ist der Tag, der geschlossen gehoert. */
+window.belksTagKeyJetzt = function(){ return belksTagKey(); };   /* v564 */
+
 window.belksVorigerTagKey = function(zeit){
   var s = belksTagStart(zeit);
   return belksTagKey(new Date(s.getTime() - 1));
@@ -10412,7 +10414,92 @@ window.belksNachsigOffen = function(){
    durch, und die Reihenfolge der Belege soll bleiben.
    v559: Ausnahme ist ein Beleg, der rechnerisch nicht aufgeht - der
    wird uebersprungen, sonst haelt er alle anderen auf. */
-window.belksNachsigArbeiten = async function(){
+/* ═══════════════════════════════════════════════════════════════════
+   v560: DIE WARTESCHLANGE HAELT EINE KOPIE - DAS ORIGINAL STEHT WOANDERS
+
+   Was in `belks_nachsignieren` liegt, ist die Bestellung so, wie sie
+   im Augenblick des Fehlschlags aussah. Hat eine aeltere Fassung der
+   Kasse sie unvollstaendig angelegt - am 17.12. ohne Liefergebuehr -,
+   dann geht sie nie auf, und kein Wiederholen aendert daran etwas.
+
+   Das Original steht aber noch in eatdesi_orders, mit allem, was in
+   `extra` liegt: Trinkgeld, Gebuehr, Rabatt, Gutschein. Also zurueck
+   zur Quelle, statt die kaputte Kopie ewig weiterzureichen.
+
+   Gefahrlos ist das, weil "geht nicht auf" VOR dem Senden auffaellt:
+   die Kasse hat nichts geschickt, es kann also nichts doppelt
+   gebucht werden. */
+/* ═══════════════════════════════════════════════════════════════════
+   v562: EINE STELLE ENTSCHEIDET, WAS EIN FEHLSCHLAG BEDEUTET
+
+   Drei Fassungen hintereinander hatten dieselbe Ursache: zwei
+   Warteschlangen mussten beide entscheiden, ob ein gescheiterter
+   Beleg wiederholt werden darf - und taten es verschieden. v559 hat
+   die eine repariert, v561 die andere, mit derselben Zeile. Dazwischen
+   lagen zwei Tage, in denen die zweite still Belege verschluckte.
+
+   Ab jetzt fragen beide hier nach. Mehr als drei Faelle gibt es nicht:
+
+     unheilbar   nichts gesendet, geht rechnerisch nicht auf
+                 -> ueberspringen, nach einer Korrektur erneut
+     ungewiss    es KOENNTE etwas gebucht sein
+                 -> anhalten, und nie von selbst wieder anfassen
+     sonst       Leitung, Ablehnung, Schweigen
+                 -> anhalten, spaeter von vorn
+
+   "Ungewiss" ist der gefaehrlichste Fall: ein zweiter Versuch koennte
+   denselben Umsatz ein zweites Mal buchen, und ein doppelter Vorgang
+   bei der TSE blockiert jeden Tagesabschluss. Darum ueberspringt ihn
+   auch dann niemand, wenn er zugleich nicht aufgeht.
+   ═══════════════════════════════════════════════════════════════════ */
+window.belksFehlerDeuten = function(err){
+  var unheilbar = !!(err && err.unheilbar);
+  var ungewiss  = !!(err && err.ungewiss);
+  return {
+    unheilbar: unheilbar,
+    ungewiss:  ungewiss,
+    weiter:    unheilbar && !ungewiss,
+    grund:     (err && err.message) || String(err)
+  };
+};
+
+window.belksNachsigNachbessern = async function(eintrag){
+  if(!eintrag || eintrag.bonNr == null) return null;
+  var zeilen = null;
+  try { zeilen = await pullOrdersFromSupabase(false); } catch(e){ return null; }
+  if(!Array.isArray(zeilen)) return null;
+  var z = zeilen.filter(function(r){
+    return r && r.bon_nr != null && String(r.bon_nr) === String(eintrag.bonNr);
+  })[0];
+  if(!z) return null;
+  var b = null;
+  try { b = belksZeileZuBuchung(z); } catch(e){ return null; }
+  if(!b) return null;
+  /* Ein stornierter Beleg wird nicht nachsigniert - dafuer gibt es
+     den eigenen Weg mit der Gegenbuchung. */
+  if(b.storniert) return null;
+  return b;
+};
+
+/* Tauscht die Bestellung eines Eintrags aus, ohne ihn zu verlieren. */
+window.belksNachsigErsetzen = function(id, bestellung){
+  var l = window.belksNachsigListe();
+  for(var i = 0; i < l.length; i++){
+    if(l[i] && l[i].id === id){ l[i].bestellung = bestellung; l[i].nachgebessert = true; }
+  }
+  belksNachsigSchreiben(l);
+};
+
+var belksNachsigLauf = null;
+window.belksNachsigArbeiten = function(){
+  if(belksNachsigLauf) return belksNachsigLauf;      /* v563 */
+  belksNachsigLauf = window.belksNachsigArbeitenRoh();
+  belksNachsigLauf.then(function(){ belksNachsigLauf = null; },
+                        function(){ belksNachsigLauf = null; });
+  return belksNachsigLauf;
+};
+
+window.belksNachsigArbeitenRoh = async function(){
   var l = window.belksNachsigListe();
   /* v559: unheilbar = der Beleg geht rechnerisch nicht auf und hat
      die Kasse nie verlassen. Er bleibt in der Liste und sichtbar,
@@ -10431,22 +10518,46 @@ window.belksNachsigArbeiten = async function(){
   var getan = 0;
   for(var i = 0; i < dran.length; i++){
     var e = dran[i];
+    /* v563: `dran` ist ein Standbild vom Beginn dieses Laufs. Steht
+       der Eintrag nicht mehr in der Liste, hat ihn inzwischen jemand
+       anders erledigt - dann nicht noch einmal senden. */
+    var jetzt = window.belksNachsigListe();
+    if(!jetzt.some(function(x){ return x && x.id === e.id; })) continue;
     try {
       var r = await window.belksFispayBeleg(e.bestellung, {});
       window.belksNachsigEntfernen(e.id);
       getan++;
       try { console.log("FISPAY: Beleg " + (e.bonNr || e.id) + " nachsigniert (TA " + (r && r.txNumber) + ")"); } catch(e2){ }
     } catch(err){
+      var fehler = err;
+      /* v560: Geht der Beleg rechnerisch nicht auf, liegt es an der
+         Kopie, nicht an der Leitung. Einmal das Original holen und
+         es damit versuchen - danach nie wieder. */
+      if(window.belksFehlerDeuten(fehler).weiter && !e.nachgebessert){
+        try {
+          var frisch = await window.belksNachsigNachbessern(e);
+          if(frisch){
+            window.belksNachsigErsetzen(e.id, frisch);
+            var r2 = await window.belksFispayBeleg(frisch, {});
+            window.belksNachsigEntfernen(e.id);
+            getan++;
+            try { console.log("FISPAY: Beleg " + (e.bonNr || e.id)
+                              + " nach Nachbesserung signiert (TA " + (r2 && r2.txNumber) + ")"); } catch(e3){ }
+            continue;
+          }
+        } catch(err2){ fehler = err2; }
+      }
       /* Fehlgeschlagen. Ist jetzt ungewiss, ob etwas gebucht wurde,
          wird der Eintrag dauerhaft als ungewiss vermerkt - dann
          fasst ihn kein Arbeiter mehr von selbst an. */
+      var d = window.belksFehlerDeuten(fehler);
       var liste = window.belksNachsigListe();
       for(var k = 0; k < liste.length; k++){
         if(liste[k] && liste[k].id === e.id){
           liste[k].versuche = (liste[k].versuche || 0) + 1;
-          liste[k].letzterFehler = (err && err.message) || String(err);
-          if(err && err.ungewiss) liste[k].ungewiss = true;
-          if(err && err.unheilbar) liste[k].unheilbar = true;
+          liste[k].letzterFehler = d.grund;
+          if(d.ungewiss) liste[k].ungewiss = true;
+          if(d.unheilbar) liste[k].unheilbar = true;
         }
       }
       belksNachsigSchreiben(liste);
@@ -10457,7 +10568,7 @@ window.belksNachsigArbeiten = async function(){
          Beleg, der rechnerisch nicht aufgeht, ist es falsch: er wird
          nie durchgehen und blockiert dann jeden Beleg hinter sich,
          fuer immer. Also: ueberspringen und weitermachen. */
-      if(!(err && err.unheilbar)) break;
+      if(!d.weiter) break;
     }
   }
   return { getan: getan, offen: window.belksNachsigListe().length };
@@ -10520,6 +10631,23 @@ window.belksFremdErledigt = function(){
   } catch(e){ return []; }
 };
 
+/* ═══ v561: EIN VERMERK, DER NICHTS GESCHUETZT HAT ═══
+   belksFremdMerken wird VOR dem Senden gesetzt - richtig, denn bleibt
+   die Antwort aus, darf derselbe Beleg nicht im naechsten Takt noch
+   einmal losgehen. Falsch ist es aber, wenn der Beleg die Kasse nie
+   verlassen hat, weil er rechnerisch nicht aufgeht: dann stand er
+   fuer immer als erledigt da und wurde NIE signiert, auch nicht,
+   nachdem der Rechenfehler behoben war. Ein stiller Verlust.
+   Nichts gesendet heisst: der Vermerk kommt zurueck. */
+window.belksFremdVergessen = function(bonNr){
+  if(bonNr == null) return;
+  var l = window.belksFremdErledigt();
+  var s = String(bonNr);
+  var n = l.filter(function(x){ return String(x) !== s; });
+  if(n.length === l.length) return;
+  try { window.localStorage.setItem(BELKS_FREMD_LAGER, JSON.stringify(n)); } catch(e){}
+};
+
 window.belksFremdMerken = function(bonNr){
   if(bonNr == null) return;
   var l = window.belksFremdErledigt();
@@ -10580,7 +10708,37 @@ window.belksSignaturZurueck = async function(bonNr, tse){
   return true;
 };
 
-window.belksFremdSignieren = async function(o){
+/* ═══════════════════════════════════════════════════════════════════
+   v563: ZWEI LÄUFE, EIN BELEG, ZWEI SIGNATUREN
+
+   Am 17.12. um 23:29 standen R-000034 und R-000035 bei FISPAY - beide
+   74,70 EUR, beide derselbe Beleg. Der Takt laeuft alle zwei Minuten.
+   Dauert ein Lauf laenger als zwei Minuten, startet der naechste,
+   WAEHREND der erste noch sendet. Beide lesen dieselbe Erledigt-Liste,
+   beide finden den Beleg offen, beide schicken ihn los.
+
+   `belksFremdMerken` VOR dem Senden half nicht: der zweite Lauf hatte
+   seine Liste schon gelesen, bevor der erste geschrieben hatte.
+
+   Drei Riegel, von innen nach aussen:
+     1. unmittelbar vor dem Senden noch einmal nachsehen - der
+        entscheidende, denn er haelt auch zwei fremde Aufrufer auf
+     2. je Arbeiter nur ein Lauf zugleich
+     3. der Takt startet nicht neu, solange er noch laeuft
+
+   Eine Doppelbuchung bei der TSE laesst sich nicht zuruecknehmen.
+   Darum lieber dreimal zu viel geprueft.
+   ═══════════════════════════════════════════════════════════════════ */
+var belksFremdLauf = null;
+window.belksFremdSignieren = function(o){
+  if(belksFremdLauf) return belksFremdLauf;
+  belksFremdLauf = window.belksFremdSignierenRoh(o);
+  belksFremdLauf.then(function(){ belksFremdLauf = null; },
+                      function(){ belksFremdLauf = null; });
+  return belksFremdLauf;
+};
+
+window.belksFremdSignierenRoh = async function(o){
   o = o || {};
   if(!window.belksIstTseKasse()) return { getan: 0, grund: "nicht die TSE-Kasse" };
   if(!window.belksFispaySollte || !window.belksFispaySollte()) return { getan: 0, grund: "Schalter aus" };
@@ -10607,6 +10765,11 @@ window.belksFremdSignieren = async function(o){
     try { buchung = belksZeileZuBuchung(r); }
     catch(e){ continue; }
     if(!buchung) continue;
+    /* v563: Die Liste `offen` ist ein Standbild vom Beginn dieses
+       Laufs. Inzwischen kann ein anderer Lauf denselben Beleg
+       geschickt haben - also unmittelbar vor dem Senden noch einmal
+       nachsehen, nicht nur am Anfang. */
+    if(window.belksFremdErledigt().indexOf(String(r.bon_nr)) >= 0) continue;
     /* Vor dem Senden merken. Bleibt die Antwort aus, darf derselbe
        Beleg nicht im naechsten Takt noch einmal losgeschickt werden -
        er haette dann zwei Vorgaenge bei der TSE. */
@@ -10618,7 +10781,16 @@ window.belksFremdSignieren = async function(o){
       try { console.log("FISPAY: Beleg " + r.bon_nr + " eines anderen Geräts signiert (TA " + (tse && tse.txNumber) + ")"); } catch(e2){}
     } catch(err){
       try { console.warn("FISPAY: Beleg " + r.bon_nr + " nicht signiert:", err && err.message); } catch(e3){}
-      break;    /* wie bei der Nachsignatur: beim ersten Fehlschlag anhalten */
+      /* ═══ v561: EIN BELEG, DER NICHT AUFGEHT, HAELT DIE ANDEREN AUF ═══
+         Dieselbe Falle wie in der Nachsignatur vor v559. Geht ein
+         Beleg rechnerisch nicht auf, hat er die Kasse nie verlassen:
+         der Vermerk kommt zurueck (damit er nach einer Korrektur noch
+         drankommt) und der naechste Beleg ist dran. Nur bei einem
+         ECHTEN Fehlschlag - Leitung, Ablehnung, Schweigen - bleibt es
+         beim Anhalten: dann faellt der naechste genauso durch, und
+         die Reihenfolge der Belege soll stehen bleiben. */
+      if(window.belksFehlerDeuten(err).weiter){ window.belksFremdVergessen(r.bon_nr); continue; }
+      break;
     }
   }
   return { getan: getan, offen: offen.length };
@@ -10960,16 +11132,23 @@ function FispayAbschlussBox(){
   var _f = React.useState(null), fehler = _f[0], setFehler = _f[1];
   var _e = React.useState(null), erg    = _e[0], setErg    = _e[1];
 
-  function los(art){
+  function los(art, tag){
     setLaeuft(art); setFehler(null); setErg(null);
-    window.belksFispayAbschluss({ art: art })
+    /* ═══ v564: DER KNOPF SCHLIESST DEN TAG, DER OFFEN IST ═══
+       belksFispayAbschluss nimmt ohne Angabe belksTagKey() - also
+       HEUTE. Am Morgen des 18.12. haette der Knopf die 28 Belege vom
+       17.12. unter dem 18. gebucht. Der Buchungstag steht danach in
+       der TSE und laesst sich nicht mehr richtigstellen.
+       Der Nachtlauf hat seinen Tag immer ausdruecklich mitgegeben;
+       nur der Knopf nicht. */
+    window.belksFispayAbschluss({ art: art, buchungstag: tag || undefined })
       .then(function(r){ setErg(r); setLaeuft(null); })
       ["catch"](function(e){ setFehler((e && e.message) ? e.message : String(e)); setLaeuft(null); });
   }
 
-  var knopf = function(art, text, farbe){
+  var knopf = function(art, text, farbe, tag){
     return /*#__PURE__*/React.createElement("button", {
-      onClick: function(){ los(art); }, disabled: !!laeuft,
+      onClick: function(){ los(art, tag); }, disabled: !!laeuft,
       style:{ flex:1, padding:"8px 6px", borderRadius:8, border:"1px solid " + farbe,
               background: art === "Close" ? farbe : "transparent",
               color: art === "Close" ? "#fff" : farbe,
@@ -10991,6 +11170,11 @@ function FispayAbschlussBox(){
     if(letzterTag && letzterTag < soll) offenerTag = soll;
     if(!letzterTag) offenerTag = soll;
   } catch(e){ }
+  /* v564: "2026-12-17" liest sich auf einem Knopf schlecht. */
+  var tagKurz = function(k){
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(k || ""));
+    return m ? (m[3] + "." + m[2] + ".") : String(k || "");
+  };
 
   return /*#__PURE__*/React.createElement("div", { style:{ marginTop:9 } },
     /*#__PURE__*/React.createElement("div", {
@@ -11002,7 +11186,9 @@ function FispayAbschlussBox(){
       letzterTag
         ? ("Zuletzt abgeschlossen: " + letzterTag
             + (offenerTag ? " — der " + offenerTag + " ist noch offen." : " — nichts offen."))
-        : "Noch kein Tagesabschluss gemacht."),
+        : ("Noch kein Tagesabschluss gemacht."
+            + (offenerTag ? " Der " + tagKurz(offenerTag)
+                 + " ist offen — der erste Abschluss wird nie von selbst gebucht." : ""))),
     fehlschlag && /*#__PURE__*/React.createElement("div", {
       style:{ background:"#fff8e1", border:"1px solid #ffcc80", borderRadius:7, padding:"7px 9px",
               fontSize:11, color:"#e65100", lineHeight:1.5, marginBottom:6 } },
@@ -11019,7 +11205,8 @@ function FispayAbschlussBox(){
         + (nachsig.unheilbar ? " " + nachsig.unheilbar + " gehen rechnerisch nicht auf und werden nicht mehr von selbst versucht — der Ausfallvermerk auf dem Bon gilt." : "")),
     /*#__PURE__*/React.createElement("div", { style:{ display:"flex", gap:6 } },
       knopf("Preview", "👁 Vorschau", "#0277bd"),
-      knopf("Close", "🔒 Tagesabschluss", "#455a64")),
+      knopf("Close", "🔒 Tagesabschluss " + tagKurz(offenerTag || (window.belksTagKeyJetzt ? window.belksTagKeyJetzt() : "")),
+            "#455a64", offenerTag)),
     /* v550: Der Schalter für FTX-03. Aus, bis ein Tag damit gelaufen ist. */
     /*#__PURE__*/React.createElement(FispayStartSchalter, null),
     /*#__PURE__*/React.createElement("div", {
@@ -31735,7 +31922,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v559"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v565"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -32400,24 +32587,79 @@ function App() {
 
   // -- Auto-Tagesabschluss um 04:00 Uhr --
   React.useEffect(() => {
+    /* ═══════════════════════════════════════════════════════════════
+       v565: EIN FENSTER VON ZWEI MINUTEN IST ZU SCHMAL
+
+       Bis v564 lief der Nachtlauf nur zwischen 04:00 und 04:02. Auf
+       einem Android-Geraet, das im Hintergrund laeuft, friert das
+       System die Zeitgeber ein - Doze, App-Standby. Das Handy schlief
+       am 18.12. um 04:00, die zwei Minuten verstrichen ungenutzt, und
+       danach fragte niemand mehr nach: der Tag blieb offen.
+
+       Jetzt wird nicht mehr auf die Uhr gesehen, sondern auf den
+       Geschaeftstag. Die Frage lautet: liegt noch ein abgeschlossener
+       Tag herum? Dann wird er geschlossen - um 04:01 genauso wie um
+       10:00, wenn das Geraet dann erst aufwacht.
+
+       Zwei Riegel, damit daraus nichts Falsches wird:
+         - Nur Bestellungen des zu schliessenden Tages wandern ins
+           Archiv. Waeren die von heute dabei, stuenden sie unter dem
+           falschen Datum.
+         - Liegen Tage aus MEHREREN Geschaeftstagen offen, ruehrt der
+           Nachtlauf nichts an. Welcher Tag wie abgeschlossen wird, ist
+           dann eine Entscheidung ueber Steuerdaten - die trifft der
+           Wirt ueber den Abschluss-Knopf, nicht die Kasse.
+       ═══════════════════════════════════════════════════════════════ */
+    const autocloseIso = function(wert){
+      var w = String(wert || "");
+      var de = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(w);          /* alte Schreibweise */
+      if (de) return de[3] + "-" + de[2] + "-" + de[1];
+      return /^\d{4}-\d{2}-\d{2}$/.test(w) ? w : "";
+    };
+    const isoZuDe = function(iso){
+      var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+      return m ? (m[3] + "." + m[2] + "." + m[1]) : String(iso || "");
+    };
+
     const checkAutoClose = () => {
       const now = new Date();
-      const h = now.getHours();
-      const m = now.getMinutes();
-      if (h !== 4 || m > 2) return; // only between 04:00 and 04:02
-      const todayKey = now.toLocaleDateString("de-DE");
-      const lastKey = LS.get("eatdesi_last_autoclose", "");
-      if (lastKey === todayKey) return; // already done today
-      // Perform auto-close
+      const laufend = belksTagKey(now);                 /* laufender Geschaeftstag */
+      const vorTag  = window.belksVorigerTagKey();      /* der Tag davor */
+      const letzter = autocloseIso(LS.get("eatdesi_last_autoclose", ""));
+      if (letzter && letzter >= vorTag) return;         /* schon geschlossen */
+
+      /* Welche Geschaeftstage liegen ausser dem laufenden noch offen? */
+      var _tage = {};
+      (completedOrders || []).forEach(function(o){
+        try { var k = belksTagKey(o && o.time); if (k && k !== laufend) _tage[k] = true; } catch(e){}
+      });
+      var _offen = Object.keys(_tage).sort();
+      if (!_offen.length) {
+        /* Nichts Altes da - nur vormerken, sonst rechnet das jede Minute neu. */
+        try { LS.set("eatdesi_last_autoclose", vorTag); } catch(e){}
+        return;
+      }
+      if (_offen.length > 1) return;                    /* mehrere Tage: der Wirt entscheidet */
+
+      const yIso  = _offen[0];
+      const yKey  = isoZuDe(yIso);
+      const todayKey = yIso;                            /* gemerkt wird ab jetzt ISO */
       const arch = LS.get("eatdesi_archive", []) || [];
-      const yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1);
-      const yKey = yesterday.toLocaleDateString("de-DE");
+      /* Nur die Bestellungen DIESES Tages wandern ins Archiv. */
+      const _zumTag  = (completedOrders || []).filter(function(o){
+        try { return belksTagKey(o && o.time) === yIso; } catch(e){ return false; } });
+      const _bleiben = (completedOrders || []).filter(function(o){
+        try { return belksTagKey(o && o.time) !== yIso; } catch(e){ return true; } });
+      const _ausgZum  = (expenses || []).filter(function(e){
+        try { return belksTagKey(e && e.time) === yIso; } catch(x){ return false; } });
+      const _ausgBleibt = (expenses || []).filter(function(e){
+        try { return belksTagKey(e && e.time) !== yIso; } catch(x){ return true; } });
       /* v424: Im Archiv festhalten, dass an diesem Tag umgestellt wurde -
          fuer die Verfahrensdokumentation braucht es ein Datum, ab dem der
          Betrieb anders lief. */
       var _umst = false;
       try { _umst = (window.belksTischModus && window.belksTischModus() !== 'neu'); } catch(e){}
-      arch.push({ date: yKey, orders: completedOrders, expenses, auto: true,
+      arch.push({ date: yKey, orders: _zumTag, expenses: _ausgZum, auto: true,
                   time: now.toISOString(),
                   hinweis: _umst ? 'Tisch-Abgleich auf den neuen Weg umgestellt' : undefined });
       LS.set("eatdesi_archive", arch);
@@ -32521,14 +32763,16 @@ function App() {
          duerfen nicht an einer Leitung haengen. */
       try {
         if (window.belksFispayTagSchliessen) {
-          window.belksFispayTagSchliessen(belksDeZuIso(yKey), 'Nachtlauf 04:00');
+          window.belksFispayTagSchliessen(yIso, 'Nachtlauf');
         }
       } catch (e) { console.warn('FISPAY-Tagesabschluss im Nachtlauf nicht gestartet:', e); }
 
-      setCompletedOrders([]);
-      setExpenses([]);
+      /* v565: Was zum laufenden Tag gehoert, bleibt liegen. */
+      setCompletedOrders(_bleiben);
+      setExpenses(_ausgBleibt);
       LS.set("eatdesi_last_autoclose", todayKey);
-      console.log("Auto-Tagesabschluss um 04:00 Uhr durchgeführt für", yKey);
+      console.log("Nachtlauf: Tagesabschluss durchgeführt für", yKey,
+                  "— offen geblieben:", _bleiben.length, "Bestellung(en) des laufenden Tages");
     };
     checkAutoClose(); // check on mount
     const interval = setInterval(checkAutoClose, 60000); // check every minute
@@ -32542,8 +32786,14 @@ function App() {
      danach alle zwei Minuten, solange etwas offen ist. */
   React.useEffect(() => {
     var gestoppt = false;
+    var laeuftGerade = false;          /* v563 */
     var lauf = async function () {
       if (gestoppt) return;
+      /* v563: Dauert ein Lauf laenger als die zwei Minuten des Takts,
+         startete bisher der naechste mitten hinein - und beide
+         schickten denselben Beleg. */
+      if (laeuftGerade) return;
+      laeuftGerade = true;
       try {
         if (!window.belksFispaySollte || !window.belksFispaySollte()) return;
         if (window.belksAnmeldenBeiBedarf) await window.belksAnmeldenBeiBedarf();
@@ -32571,6 +32821,7 @@ function App() {
            Stand NACH der Arbeit ist und nicht der davor. */
         if (window.belksFispaySpiegeln) await window.belksFispaySpiegeln();
       } catch (e) { console.warn('FISPAY-Takt:', e); }
+      finally { laeuftGerade = false; }
     };
     var ersterLauf = setTimeout(lauf, 20000);
     var takt = setInterval(lauf, 2 * 60000);
