@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v574</title>
+<title>eatDeSi POS v576</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -1241,6 +1241,20 @@ window.belksIstFremdeVorgabe = function(u){
     if(String(u.pin)  !== v.pin)  return false;             // PIN geaendert -> behalten
     return true;
   }catch(e){ return false; }
+};
+
+/* ═══ v575: WER STEHT IN DER MITARBEITERLISTE? ═══
+   Die Ueberschrift zaehlte users.length, die Liste zeigte gefilterte
+   Nutzer - geloeschte und fremde Vorgaben fielen nur aus der LISTE heraus.
+   In kk stand deshalb "Mitarbeiter (5)" ueber drei Karten.
+   Eine Regel, eine Stelle: Ueberschrift, Leermeldung und Liste fragen
+   jetzt dieselbe Funktion. */
+window.belksSichtbareNutzer = function(liste){
+  return (liste || []).filter(function(u){
+    if(!u || u.deleted) return false;
+    if(window.belksIstFremdeVorgabe && window.belksIstFremdeVorgabe(u)) return false;
+    return true;
+  });
 };
 
 window.belksVorgabeBenutzerAufraeumen = function(){
@@ -8008,6 +8022,50 @@ function belksTagKey(zeit){
 }
 /* Gehoert dieser Zeitpunkt zum selben Geschaeftstag wie der zweite? */
 function belksGleicherTag(a, b){ return belksTagKey(a) === belksTagKey(b); }
+
+/* v576: "2026-12-18" -> "18.12.2026". Fuer Ueberschriften und Listen,
+   die den Geschaeftstag zeigen. Bewusst ohne Date(): aus dem Schluessel
+   wird nur umgestellt, damit keine Zeitzone etwas verschiebt. */
+function belksTagDe(iso){
+  var t = String(iso || "").split("-");
+  return (t.length === 3) ? (t[2] + "." + t[1] + "." + t[0]) : String(iso || "");
+}
+window.belksTagDe = belksTagDe;
+
+/* ═══ v576: EIN MITARBEITER WIRD AN ZWEI STELLEN ANGELEGT ═══
+   Einmal unter "User Management", einmal in der Zeiterfassung. Beide
+   Formulare pruegten unterschiedlich streng - das Zeiterfassungs-Formular
+   nahm jede PIN, auch "abcd", und beide taten bei einer unvollstaendigen
+   Eingabe schlicht NICHTS: kein Hinweis, kein Mitarbeiter. Von aussen sah
+   das aus, als sei der Knopf kaputt.
+   Hier steht die Pruefung jetzt EINMAL. Zurueck kommt entweder der
+   fertige Mitarbeiter oder der Grund, warum es nicht geht.
+
+   Die doppelte PIN ist kein Formfehler, sondern eine Warnung: bei der
+   Anmeldung waehlt man erst den Namen, da schadet sie nicht. Beim
+   Artikel-Storno wird aber NUR ueber die PIN gesucht - dort landet dann
+   der falsche Name im Journal. */
+window.belksNutzerPruefen = function(eingabe, liste, ausserIndex){
+  var e = eingabe || {};
+  var name = String(e.name == null ? "" : e.name).trim();
+  var pin  = String(e.pin  == null ? "" : e.pin ).trim();
+  if (!name) return { ok:false, grund:"Bitte einen Namen eingeben." };
+  if (!/^\d{4}$/.test(pin)) return { ok:false, grund:"Die PIN muss aus genau 4 Ziffern bestehen." };
+
+  var sichtbar = (liste || []).map(function(u, i){ return { u:u, i:i }; })
+    .filter(function(x){
+      if (ausserIndex != null && x.i === ausserIndex) return false;
+      return !!x.u && !x.u.deleted;
+    });
+
+  var namensgleich = sichtbar.some(function(x){
+    return String(x.u.name || "").trim().toLowerCase() === name.toLowerCase();
+  });
+  if (namensgleich) return { ok:false, grund:"Diesen Namen gibt es schon." };
+
+  var pingleich = sichtbar.some(function(x){ return String(x.u.pin) === pin; });
+  return { ok:true, name:name, pin:pin, pinDoppelt:pingleich };
+};
 
 /* ═══ v320: ZAHLARTEN EINER BESTELLUNG ═══
    Bei getrennter Zahlung stand als Zahlart nur "Getrennt". Der Tagesbericht
@@ -21225,7 +21283,12 @@ function OrderView({
          bleibt es beim angemeldeten Benutzer - sonst waere die Kasse in
          einem frisch eingerichteten Haus blockiert. */
       (function(){
-        var mitPin = (users||[]).filter(function(u){ return u && u.pin; });
+        /* v576: Dieselbe Regel wie beim Pruefen weiter unten. Stuenden
+           hier noch die ausgeschiedenen Mitarbeiter, koennte das Feld
+           erscheinen, obwohl keiner der verbliebenen eine PIN hat - dann
+           liesse sich ueberhaupt nicht mehr stornieren. */
+        var mitPin = window.belksSichtbareNutzer(users)
+          .filter(function(u){ return u && u.pin; });
         if (!mitPin.length) return null;
         return /*#__PURE__*/React.createElement("div", { style:{ marginTop:4, marginBottom:6 } },
           /*#__PURE__*/React.createElement("div", { style:{ fontSize:11, color:"#888", marginBottom:3 } },
@@ -21251,7 +21314,17 @@ function OrderView({
           disabled: !azGrund,
           onClick: () => {
             if (!azGrund) return;
-            var mitPin = (users||[]).filter(function(u){ return u && u.pin; });
+            /* ═══ v576: EIN AUSGESCHIEDENER DURFTE WEITER STORNIEREN ═══
+               Hier stand (users||[]).filter(u => u && u.pin) - ohne
+               Ruecksicht darauf, ob der Mitarbeiter noch da ist. Wer
+               gegangen war, konnte mit seiner alten PIN weiter Artikel
+               stornieren, und sein Name landete im Journal. Bei einer
+               Kassennachschau ist das genau die Tuer, die zuerst
+               aufgemacht wird.
+               belksSichtbareNutzer ist dieselbe Regel, nach der die
+               Mitarbeiterliste zeigt, wer im Haus ist. */
+            var mitPin = window.belksSichtbareNutzer(users)
+              .filter(function(u){ return u && u.pin; });
             var wer = null;
             if (mitPin.length) {
               wer = mitPin.find(function(u){ return String(u.pin) === String(azPin).trim(); });
@@ -28391,7 +28464,8 @@ function UserManagementView({
   users,
   onAdd,
   onDelete,
-  onUpdate
+  onUpdate,
+  onNutzerUmbenannt   /* v576 */
 }) {
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState("");
@@ -28419,6 +28493,15 @@ function UserManagementView({
     // Gleicher Name + gleiche PIN wie ein anderer Mitarbeiter -> Anmeldung waere nicht eindeutig
     const doppelt = users.some((x, i) => i !== bearbIdx && !x.deleted && p && String(x.pin) === p);
     if (doppelt && !window.confirm("Diese PIN benutzt bereits jemand anderes.\n\nTrotzdem speichern?")) return;
+    /* ═══ v576: BEIM UMBENENNEN HING DIE ZEITERFASSUNG AM ALTEN NAMEN ═══
+       Die Stempel speichern userName, nicht die Kennung. Wer "Ali" in
+       "Ali K." aendert, trennt damit alle bisherigen Stempel von ihm ab:
+       im Monatsbericht steht dann ein Mitarbeiter "Ali", den es nicht
+       mehr gibt, und seine Stunden fehlen unter dem neuen Namen.
+       Die Stempel werden deshalb mit umbenannt - und nur dann. */
+    if (String(u.name || "") !== nm && typeof onNutzerUmbenannt === "function") {
+      onNutzerUmbenannt(String(u.name || ""), nm);
+    }
     /* onUpdate erwartet (index, benutzer) - vorher wurde nur das Objekt
        uebergeben, der Index kam als "undefined" an und die map traf keine
        Zeile: es passierte schlicht nichts. */
@@ -28540,18 +28623,26 @@ function UserManagementView({
     }
   }, "Abbrechen"), /*#__PURE__*/React.createElement("button", {
     onClick: () => {
-      if (name && pin.length === 4) {
-        onAdd({
-          id: "u_" + Date.now() + "_" + Math.random().toString(36).slice(2,7),
-          name,
-          role,
-          pin,
-          time: new Date()
-        });
-        setName("");
-        setPin("");
-        setShowForm(false);
-      }
+      /* v576: Vorher hiess es hier "if (name && pin.length === 4)" - war
+         etwas nicht in Ordnung, passierte wortlos nichts. Und "abcd" galt
+         als gueltige PIN, obwohl das Bearbeiten-Formular vier Ziffern
+         verlangt. Beide Formulare fragen jetzt dieselbe Pruefung. */
+      const pr = window.belksNutzerPruefen({ name: name, pin: pin }, users, null);
+      if (!pr.ok) { window.alert(pr.grund); return; }
+      if (pr.pinDoppelt && !window.confirm(
+            "Diese PIN benutzt bereits jemand anderes.\n\n"
+          + "Beim Artikel-Storno wird nur ueber die PIN gesucht - dort kann "
+          + "dann der falsche Name im Journal landen.\n\nTrotzdem anlegen?")) return;
+      onAdd({
+        id: "u_" + Date.now() + "_" + Math.random().toString(36).slice(2,7),
+        name: pr.name,
+        role,
+        pin: pr.pin,
+        time: new Date()
+      });
+      setName("");
+      setPin("");
+      setShowForm(false);
     },
     style: {
       flex: 2,
@@ -28577,7 +28668,7 @@ function UserManagementView({
       color: C.green,
       fontSize: 15
     }
-  }, "\uD83D\uDC65 Mitarbeiter (", users.length, ")"), /*#__PURE__*/React.createElement("button", {
+  }, "\uD83D\uDC65 Mitarbeiter (", window.belksSichtbareNutzer(users).length, ")"), /*#__PURE__*/React.createElement("button", {
     onClick: () => setShowForm(true),
     style: {
       background: C.green,
@@ -28590,7 +28681,7 @@ function UserManagementView({
       fontWeight: 700,
       fontSize: 13
     }
-  }, "\uFF0B Neu")), users.length === 0 && /*#__PURE__*/React.createElement("div", {
+  }, "\uFF0B Neu")), window.belksSichtbareNutzer(users).length === 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       textAlign: "center",
       color: "#bbb",
@@ -28601,8 +28692,19 @@ function UserManagementView({
       fontSize: 40,
       marginBottom: 8
     }
-  }, "\uD83D\uDC65"), "Keine Mitarbeiter"), users.filter(u=>!u.deleted && !(window.belksIstFremdeVorgabe && window.belksIstFremdeVorgabe(u))).map((u, idx) => /*#__PURE__*/React.createElement("div", {
-    key: idx,
+  }, "\uD83D\uDC65"), "Keine Mitarbeiter"),
+  /* ═══ v575: DIE KARTE MUSS AUF DEN RICHTIGEN NUTZER ZEIGEN ═══
+     Hier stand .map((u, idx) => ...), und idx wanderte in
+     setPermEditIdx(idx) und bearbOeffnen(idx). Beide greifen aber in
+     users[...] - also in die UNGEFILTERTE Liste. Sobald ein geloeschter
+     oder fremder Nutzer davorstand, verschob sich alles: wer in kk auf
+     die dritte Karte tippte, bearbeitete den ERSTEN Eintrag der Rohliste.
+     So kam der Rechte-Dialog auf "Abdullah - Admin", obwohl Abdullah in
+     der Liste gar nicht steht.
+     Die Position in der gefilterten Liste taugt also nicht als Kennung.
+     Gebraucht wird die Stelle im Original, und die liefert indexOf. */
+  window.belksSichtbareNutzer(users).map((u) => /*#__PURE__*/React.createElement("div", {
+    key: u.id || users.indexOf(u),
     style: {
       background: "#fff",
       borderRadius: 10,
@@ -28652,7 +28754,7 @@ function UserManagementView({
   },
     // Berechtigungen-Button (nur fuer Nicht-Admins sinnvoll)
     u.role !== "Admin" && /*#__PURE__*/React.createElement("button", {
-      onClick: () => setPermEditIdx(idx),
+      onClick: () => setPermEditIdx(users.indexOf(u)),   /* v575 */
       style: {
         background: "#e8f5e9",
         border: "none",
@@ -28669,7 +28771,7 @@ function UserManagementView({
       style: { fontSize: 11, color: C.red, fontWeight: 700 }
     }, "\u2713 Voller Zugriff"),
     /*#__PURE__*/React.createElement("button", {
-      onClick: () => bearbOeffnen(idx),
+      onClick: () => bearbOeffnen(users.indexOf(u)),   /* v575 */
       title: "Name, PIN und Rolle \u00e4ndern",
       style: { background:"#e3f2fd", border:"none", color:"#1565c0", borderRadius:8,
                padding:"6px 10px", cursor:"pointer", fontFamily:"inherit", fontWeight:700, fontSize:11 }
@@ -30821,14 +30923,24 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
      daneben bleiben da, um fuer jemand anderen zu stempeln.
      Nur wenn er gar nicht in der Mitarbeiterliste steht, bleibt die
      Auswahl offen - dann gaebe es nichts, worauf man stempeln koennte. */
-  const istMitarbeiter = (users || []).some(u => u && !u.deleted && u.name === loggedInUser?.name);
+  const istMitarbeiter = window.belksSichtbareNutzer(users).some(u => u.name === loggedInUser?.name);
   const activeUser = selUser || (istMitarbeiter ? loggedInUser?.name : "");
 
-  // Last entry today for selected user
-  const todayStr = new Date().toLocaleDateString("de-DE");
+  /* ═══ v576: DIE NACHTSCHICHT GING VERLOREN ═══
+     Hier stand der KALENDERtag (toLocaleDateString). Wer um 18 Uhr
+     einstempelt und um 00:30 ausstempeln will, fand um 00:30 eine leere
+     Liste: der Kalendertag war weitergesprungen. Die Kasse zeigte dann
+     "Einstempeln" statt "Ausstempeln", der Kellner stempelte ein zweites
+     Mal EIN - und calcAZ ueberschreibt bei einem zweiten "ein" den
+     Startpunkt. Die ganze Schicht von 18:00 bis 00:30 fiel aus der
+     Monatssumme und damit aus dem Lohn.
+     Die Kasse kennt den Geschaeftstag laengst (BELKS_TAGESWECHSEL = 4,
+     derselbe Schnitt wie beim Tagesabschluss). Die Zeiterfassung rechnet
+     jetzt damit - hier und an jeder anderen Stelle dieser Ansicht. */
+  const heuteTag = belksTagKey(new Date());
   const userTodayEntries = zeiterfassung.filter(z =>
     !z.deleted && z.userName === activeUser &&
-    new Date(z.time).toLocaleDateString("de-DE") === todayStr
+    belksTagKey(new Date(z.time)) === heuteTag
   );
   const lastEntry = userTodayEntries[userTodayEntries.length - 1];
   const isEin = lastEntry?.type === "ein";
@@ -30863,7 +30975,10 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
       if (e.type==="ein") lastEin = new Date(e.time);
       else if (e.type==="aus" && lastEin) {
         const pause = (e.pause||0) * 60000;
-        total += (new Date(e.time) - lastEin) - pause;
+        /* v576: Eine Pause, die laenger ist als die Schicht, ergab bisher
+           Minusstunden und zog sie von den uebrigen Tagen ab. Ein Tag
+           kann hoechstens null Stunden haben. */
+        total += Math.max(0, (new Date(e.time) - lastEin) - pause);
         lastEin = null;
       }
     });
@@ -30880,18 +30995,20 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
     months.push(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`);
   }
 
+  /* v576: Monat und Tagesgruppe folgen dem Geschaeftstag. Ein Stempel um
+     00:30 am 1. gehoert zur Schicht vom 31. - und damit in den Vormonat.
+     Das verschiebt Summen gegenueber frueher, und zwar richtig herum:
+     die Schicht zaehlt zu dem Tag, an dem sie begonnen hat. */
   const filtered = zeiterfassung.filter(z => {
     if (z.deleted) return false;
-    const d = new Date(z.time);
-    const mStr = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
-    if (mStr !== filterMonth) return false;
+    if (belksTagKey(new Date(z.time)).slice(0, 7) !== filterMonth) return false;
     if (filterUser !== "alle" && z.userName !== filterUser) return false;
     return true;
   });
 
   const grouped = {};
   filtered.forEach(z => {
-    const d = new Date(z.time).toLocaleDateString("de-DE");
+    const d = belksTagDe(belksTagKey(new Date(z.time)));
     if (!grouped[d]) grouped[d] = [];
     grouped[d].push(z);
   });
@@ -30911,21 +31028,25 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
      noch. */
   const offeneStempel = (() => {
     const proTag = {};
+    /* v576: Auch hier der Geschaeftstag. Vorher galt eine Schicht ueber
+       Mitternacht IMMER als offen - das "aus" lag im naechsten
+       Kalendertag und wurde einer anderen Gruppe zugeschlagen. Die
+       Warnung erschien also gerade dort, wo alles richtig gestempelt
+       worden war, und niemand nahm sie mehr ernst. */
     filtered.forEach(z => {
-      const d = new Date(z.time).toLocaleDateString("de-DE");
-      const k = z.userName + "|" + d;
+      const k = z.userName + "|" + belksTagKey(new Date(z.time));
       (proTag[k] = proTag[k] || []).push(z);
     });
-    const heuteStr = new Date().toLocaleDateString("de-DE");
     const offen = [];
     Object.keys(proTag).forEach(k => {
       const teile = k.split("|");
-      if (teile[1] === heuteStr) return;
+      if (teile[1] === heuteTag) return;          // heute laeuft die Schicht vielleicht noch
       const s = proTag[k].slice().sort((a, b) => new Date(a.time) - new Date(b.time));
-      if (s.length && s[s.length - 1].type === "ein") offen.push({ user: teile[0], datum: teile[1] });
+      if (s.length && s[s.length - 1].type === "ein")
+        offen.push({ user: teile[0], datum: belksTagDe(teile[1]), iso: teile[1] });
     });
-    return offen.sort((a, b) =>
-      new Date(a.datum.split(".").reverse().join("-")) - new Date(b.datum.split(".").reverse().join("-")));
+    /* Nach dem ISO-Schluessel sortieren statt "TT.MM.JJJJ" zurueckzudrehen. */
+    return offen.sort((a, b) => a.iso < b.iso ? -1 : (a.iso > b.iso ? 1 : 0));
   })();
 
   const saveEdit = (id) => {
@@ -30938,19 +31059,31 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
   };
   const confirmDelete = () => {
     if (String(confirmDelId).startsWith("ma_")) {
-      const name = String(confirmDelId).replace("ma_", "");
+      const schl = String(confirmDelId).replace("ma_", "");
+      /* v576: Vorher wurde ueber den NAMEN geloescht - bei zwei gleichen
+         Namen traf es beide. Jetzt zaehlt die Kennung; der Name bleibt
+         nur fuer Altbestand ohne id als Rueckfall. */
       // Soft-Delete: deleted-Flag setzen statt entfernen, damit Sync die Loeschung uebernimmt (nicht ueberschreibt)
-      setUsers(p => p.map(x => x.name === name ? {...x, deleted:true, deletedAt:new Date().toISOString()} : x));
+      setUsers(p => p.map(x => ((x.id && x.id === schl) || (!x.id && x.name === schl))
+        ? {...x, deleted:true, deletedAt:new Date().toISOString()} : x));
     } else {
       setZeiterfassung(p => p.map(z => z.id===confirmDelId ? {...z, deleted:true, deletedBy:loggedInUser?.name, deletedAt:new Date().toISOString()} : z));
     }
     setConfirmDelId(null);
   };
 
+  /* v576: Dasselbe Formular wie unter "User Management", also dieselbe
+     Pruefung. Vorher nahm diese Stelle jede PIN, speicherte den Namen
+     ungetrimmt und tat bei einer Luecke wortlos nichts. */
   const addMitarbeiter = () => {
-    if (!newMa.name.trim()||!newMa.pin.trim()) return;
-    if ((users||[]).find(u=>u.name===newMa.name && !u.deleted)) return;
-    setUsers(p => [...p, {id: "u_"+Date.now()+"_"+Math.random().toString(36).slice(2,7), name:newMa.name, role:newMa.rolle, pin:newMa.pin, time:new Date()}]);
+    const pr = window.belksNutzerPruefen({ name: newMa.name, pin: newMa.pin }, users, null);
+    if (!pr.ok) { window.alert(pr.grund); return; }
+    if (pr.pinDoppelt && !window.confirm(
+          "Diese PIN benutzt bereits jemand anderes.\n\n"
+        + "Beim Artikel-Storno wird nur ueber die PIN gesucht - dort kann "
+        + "dann der falsche Name im Journal landen.\n\nTrotzdem anlegen?")) return;
+    setUsers(p => [...p, { id: "u_"+Date.now()+"_"+Math.random().toString(36).slice(2,7),
+                           name: pr.name, role: newMa.rolle, pin: pr.pin, time: new Date() }]);
     setNewMa({name:"",pin:"",rolle:"Kellner"});
   };
 
@@ -31138,7 +31271,7 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
       React.createElement("div", { style:{background:"#fff",borderRadius:12,padding:14,marginBottom:14,boxShadow:"0 1px 6px #0001"} },
         React.createElement("div", { style:{fontSize:12,fontWeight:700,color:"#888",marginBottom:8,textTransform:"uppercase"} }, "👤 Mitarbeiter wählen"),
         React.createElement("div", { style:{display:"flex",flexWrap:"wrap",gap:8} },
-          (users||[]).filter(u=>!u.deleted).map(u =>
+          window.belksSichtbareNutzer(users).map(u =>
             React.createElement("button", {
               key:u.name, onClick:()=>setSelUser(u.name),
               style:{
@@ -31160,7 +31293,7 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
         style:{textAlign:"center",marginBottom:14,padding:"13px 12px",background:"#fff3e0",
                borderRadius:10,border:"2px dashed #ffb74d",color:"#8d6e63",
                fontSize:13,fontWeight:600,lineHeight:1.5}
-      }, (users||[]).filter(u=>!u.deleted).length === 0
+      }, window.belksSichtbareNutzer(users).length === 0
            ? (isAdmin ? "Noch kein Mitarbeiter angelegt — unter 👤 Mitarbeiter hinzufügen."
                       : "Noch kein Mitarbeiter angelegt. Bitte beim Chef melden.")
            : "👆 Bitte oben den Mitarbeiter antippen, der stempeln soll."),
@@ -31225,7 +31358,7 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
           style:{flex:1,padding:"8px 10px",borderRadius:8,border:"2px solid #ddd",fontFamily:"inherit",fontSize:12}
         },
           React.createElement("option",{value:"alle"},"👥 Alle"),
-          (users||[]).filter(u=>!u.deleted).map(u=>React.createElement("option",{key:u.name,value:u.name},u.name))
+          window.belksSichtbareNutzer(users).map(u=>React.createElement("option",{key:u.name,value:u.name},u.name))
         )
       ),
 
@@ -31258,7 +31391,7 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
         ),
         React.createElement("select", { value:addForm.userName, onChange:e=>setAddForm(f=>({...f,userName:e.target.value})), style:{width:"100%",padding:"8px 10px",borderRadius:8,border:"2px solid #ddd",marginBottom:8,fontFamily:"inherit",fontSize:13} },
           React.createElement("option",{value:""},"Mitarbeiter wählen..."),
-          (users||[]).filter(u=>!u.deleted).map(u=>React.createElement("option",{key:u.name,value:u.name},u.name))
+          window.belksSichtbareNutzer(users).map(u=>React.createElement("option",{key:u.name,value:u.name},u.name))
         ),
 
         // -- ganze Schicht: Datum, von, bis, Pause --
@@ -31409,14 +31542,14 @@ function ZeiterfassungView({ users, setUsers, loggedInUser, zeiterfassung, setZe
         ),
         React.createElement("button",{onClick:addMitarbeiter,style:{width:"100%",padding:11,borderRadius:10,border:"none",background:C.green,color:"#fff",cursor:"pointer",fontFamily:"inherit",fontWeight:700}},"✓ Hinzufügen")
       ),
-      (users||[]).filter(u=>!u.deleted).map((u,i)=>
+      window.belksSichtbareNutzer(users).map((u,i)=>
         React.createElement("div",{key:i,style:{background:"#fff",borderRadius:10,padding:"10px 12px",marginBottom:8,display:"flex",alignItems:"center",gap:10,boxShadow:"0 1px 4px #0001"}},
           React.createElement("span",{style:{fontSize:20}},u.role==="Admin"?"👑":u.role==="Küche"?"👨🍳":"👤"),
           React.createElement("div",{style:{flex:1}},
             React.createElement("div",{style:{fontWeight:700,fontSize:13}},u.name),
             React.createElement("div",{style:{fontSize:11,color:"#888"}},u.role)
           ),
-          u.role!=="Admin" && React.createElement("button",{onClick:()=>setConfirmDelId("ma_"+u.name),style:{background:"#ffebee",color:C.red,border:"none",borderRadius:8,padding:"6px 10px",cursor:"pointer",fontSize:13}},"🗑️")
+          u.role!=="Admin" && React.createElement("button",{onClick:()=>setConfirmDelId("ma_"+(u.id || u.name)),style:{background:"#ffebee",color:C.red,border:"none",borderRadius:8,padding:"6px 10px",cursor:"pointer",fontSize:13}},"🗑️")
         )
       )
     )
@@ -32075,7 +32208,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v574"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v576"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -35258,7 +35391,7 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
       !loginUser ? /*#__PURE__*/React.createElement("div", null,
         /*#__PURE__*/React.createElement("div", { style:{ fontSize:12, color:"#888", marginBottom:14, textTransform:"uppercase", fontWeight:700 } }, "👤 Wer arbeitet?"),
         /*#__PURE__*/React.createElement("div", { style:{ display:"flex", flexWrap:"wrap", gap:8, justifyContent:"center" } },
-          (users||[]).filter(u=>!u.deleted && !(window.belksIstFremdeVorgabe && window.belksIstFremdeVorgabe(u))).map((u,i) => /*#__PURE__*/React.createElement("button", {
+          window.belksSichtbareNutzer(users).map((u,i) => /*#__PURE__*/React.createElement("button", {
             key:i,
             onClick:()=>{ setLoginUser(u); setLoginPin(""); setLoginError(""); },
             style:{ padding:"10px 16px", borderRadius:12, border:"2px solid "+(u.role==="Admin"?"#C84B31":"#ddd"), background:u.role==="Admin"?"#fff5f2":"#f9f9f9", color:"#333", cursor:"pointer", fontFamily:"inherit", fontWeight:700, fontSize:14 }
@@ -36626,7 +36759,16 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
     users: users,
     onAdd: u => setUsers(p => [...p, (u && u.id) ? u : Object.assign({ id: "u_"+Date.now()+"_"+Math.random().toString(36).slice(2,7) }, u)]),
     onDelete: u => setUsers(p => p.map(x => ((x.id && u.id && x.id===u.id) || (!x.id && !u.id && x.name===u.name)) ? Object.assign({}, x, { deleted: true, deletedAt: new Date().toISOString() }) : x)),
-    onUpdate: (idx, updatedUser) => setUsers(p => p.map((u, i) => i === idx ? updatedUser : u))
+    onUpdate: (idx, updatedUser) => setUsers(p => p.map((u, i) => i === idx ? updatedUser : u)),
+    /* v576: Stempel haengen am Namen, nicht an der Kennung. Wird jemand
+       umbenannt, wandern seine Zeiten mit - sonst stehen sie im Bericht
+       unter einem Mitarbeiter, den es nicht mehr gibt. Der Zeitstempel
+       wird neu gesetzt, damit der Abgleich die Aenderung uebernimmt und
+       nicht die alte Fassung vom Nebengeraet zurueckholt. */
+    onNutzerUmbenannt: (alt, neu) => setZeiterfassung(p => (p || []).map(z =>
+      (z && z.userName === alt)
+        ? Object.assign({}, z, { userName: neu, geaendert: new Date().toISOString() })
+        : z))
   }), view === "ai_kellnerin" && /*#__PURE__*/React.createElement(AiKellnerinView, {
     printerSettings: printerSettings,
     floors: floors,
