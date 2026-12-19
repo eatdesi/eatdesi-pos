@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v576</title>
+<title>eatDeSi POS v577</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8694,8 +8694,15 @@ window.belksFispayKoppeln = async function(o){
      an ueberall gelesen. Wechseln heisst: neu koppeln. */
   try { window.localStorage.setItem(BELKS_UMGEBUNG_LAGER, umgebung); } catch(eU){}
 
+  /* v577: Gekoppelt wird an dem Standort, an dem das Geraet steht.
+     Genau diesen haelt die Kasse fest - ab jetzt signiert sie fuer
+     keinen anderen. Beim Koppeln ist der Standort sicher bekannt,
+     deshalb wird der Vermerk hier gesetzt, nicht nur uebernommen. */
+  try { window.belksTseStandortSetzen(LOCATION_ID); } catch(eS){}
+
   return {
     saleId: pr.SaleID || saleId,
+    standort: LOCATION_ID,
     umgebung: umgebung,
     zertifikate: kette.length,
     ablauf: pr.CertificateExpiry || null,
@@ -9874,6 +9881,21 @@ window.belksFiskalSenden = function(saleId, koerper, o){
    werden muss. */
 window.belksFispayBeleg = async function(bestellung, o){
   o = o || {};
+  /* ═══ v577: DER RIEGEL STEHT AN DER TÜR, NICHT DAVOR ═══
+     Sechs Stellen rufen diese Funktion: der Bezahlweg, die beiden
+     Warteschlangen, die Erstattung und die Diagnose. Ein Riegel, der
+     nur im Bezahlweg sitzt, liesse die Warteschlangen weiter fremde
+     Belege senden - und genau die arbeiten unbeaufsichtigt im Takt.
+     Deshalb hier, wo jeder Beleg durch muss.
+     unheilbar: nicht spaeter nochmal versuchen. Der Standort aendert
+     sich nicht dadurch, dass man wartet. */
+  if(window.belksTseFremderStandort && window.belksTseFremderStandort()){
+    var _f = new Error("Diese TSE gehört zum Standort " + window.belksTseStandort()
+                     + ". Hier (" + LOCATION_ID + ") wird nicht signiert.");
+    _f.unheilbar = true;
+    _f.ungewiss  = false;
+    throw _f;
+  }
   var saleId = o.saleId;
   if(!saleId){
     var z = window.belksFiskal;
@@ -9978,6 +10000,13 @@ window.belksFispayBeleg = async function(bestellung, o){
   /* Die Namen links sind die, die der Bondruck und das Protokoll
      dieser Kasse seit jeher benutzen. Der Beleg soll sich nicht
      aendern, nur weil die Signatur jetzt von woanders kommt. */
+  /* v577: Der erste Standort, der wirklich einen Beleg signiert hat,
+     bekommt die Kopplung zugeschrieben. Erst ab hier, nicht schon beim
+     Oeffnen der Ansicht: wer nur hineinschaut, soll keinen Standort
+     festschreiben. Ab dem zweiten Beleg steht der Vermerk und der
+     Riegel oben greift. */
+  try { window.belksTseStandortUebernehmen && window.belksTseStandortUebernehmen(); } catch(e){ }
+
   var ergebnis = {
     mode: "fispay",
     txId: (fertig.POIData && fertig.POIData.POITransactionID && fertig.POIData.POITransactionID.TransactionID) || schluessel,
@@ -10402,6 +10431,10 @@ window.belksAnmeldenBeiBedarf = function(o){
 window.belksFispaySollte = function(order){
   if(!window.belksFispaySignierenAn || !window.belksFispaySignierenAn()) return false;
   if(!belksFispayBaustein()) return false;
+  /* v577: Ein fremder Standort erzeugt keinen Ausfallvermerk. Hier
+     SOLL nicht signiert werden - das ist kein Ausfall, sondern der
+     richtige Zustand, solange dieser Standort keine eigene TSE hat. */
+  if(window.belksTseFremderStandort && window.belksTseFremderStandort()) return false;
   /* Laeuft die Karte ueber ein FISPAY-Terminal, schliesst das
      Terminal den Beleg. Dann fehlt hier nichts. */
   if(order && typeof belksIstKartenzahlung === "function" && belksIstKartenzahlung(order)){
@@ -11374,9 +11407,53 @@ function belksIstKartenzahlung(o){
 
 /* Warum es (nicht) geht - in einem Satz, den man dem Gast nicht
    zeigt, aber im Protokoll lesen kann. */
+/* ═══ v577: EINE TSE GEHÖRT ZU EINEM STANDORT ═══
+   Fast alles speichert die Kasse pro Standort: test-cafe_tableOrders,
+   eatdesi-kk_tableOrders. Die FISPAY-Einstellungen nicht - sie heissen
+   schlicht belks_fispay_signieren, belks_fispay_belegnr. Der private
+   Schluessel liegt ohnehin im Schluesselspeicher des GERAETS, nicht des
+   Restaurants.
+   Dadurch signierte ein Standortwechsel im selben Geraet weiter auf
+   dieselbe TSE: am 18.12. gingen sechs Belege aus der Kleinen Kneipe
+   (229,40 EUR, 18:41 bis 19:39) unter "Hauptgeraet Test Café" an FISPAY.
+   Im Test faellt das auf. Im Betrieb waere es ein falscher Beleg: die
+   Seriennummer steht auf jedem Bon, in der DSFinV-K und in der
+   Kassenmeldung - und zwar fuer EINEN Standort (§ 4 Abs. 3 der
+   Besonderen Bedingungen, § 146a Abs. 4 AO).
+
+   Also merkt sich die Kasse, zu welchem Standort die Kopplung gehoert,
+   und signiert fuer keinen anderen. Fuer den fremden Standort ist das
+   kein Ausfall, sondern derselbe bewusste Zustand wie vor der Kopplung:
+   es wird nichts gesendet und nichts nachgetragen. */
+var BELKS_TSE_STANDORT_LAGER = "belks_fispay_standort";
+
+window.belksTseStandort = function(){
+  try { return window.localStorage.getItem(BELKS_TSE_STANDORT_LAGER) || null; }
+  catch(e){ return null; }
+};
+window.belksTseStandortSetzen = function(id){
+  try {
+    if(id) window.localStorage.setItem(BELKS_TSE_STANDORT_LAGER, String(id));
+    else   window.localStorage.removeItem(BELKS_TSE_STANDORT_LAGER);
+  } catch(e){ }
+};
+/* Noch kein Vermerk? Dann uebernimmt der erste Standort, der wirklich
+   signiert, die Kopplung. Das ist der, an dem das Geraet steht. */
+window.belksTseStandortUebernehmen = function(){
+  if(!window.belksTseStandort()) window.belksTseStandortSetzen(LOCATION_ID);
+};
+window.belksTseFremderStandort = function(){
+  var eigner = window.belksTseStandort();
+  return !!eigner && String(eigner) !== String(LOCATION_ID);
+};
+
 window.belksFispayGrund = function(order){
   if(!window.belksFispaySignierenAn()) return "Schalter aus";
   if(!belksFispayBaustein())           return "kein FISPAY-Baustein in dieser App";
+  /* v577: vor allem anderen - ein fremder Standort darf hier nichts. */
+  if(window.belksTseFremderStandort())
+    return "Diese TSE gehört zum Standort " + window.belksTseStandort()
+         + " — hier (" + LOCATION_ID + ") wird nicht signiert";
   var z = window.belksFiskal;
   if(!z || !z.saleId)                  return "nicht angemeldet";
   if(!z.profilAktiv)                   return "kein aktives Fiskalprofil";
@@ -11412,11 +11489,24 @@ window.belksQrBild = async function(text){
 
 function FispaySchalterBox(props){
   var _a = React.useState(window.belksFispaySignierenAn()), an = _a[0], setAn = _a[1];
+  /* v577: Zu welchem Standort gehoert diese Kopplung? */
+  var _o = React.useState(window.belksTseStandort()), eigner = _o[0], setEigner = _o[1];
+  var fremd = !!eigner && String(eigner) !== String(LOCATION_ID);
   function um(){
     var neu = !an;
     window.belksFispaySignierenSetzen(neu);
     setAn(neu);
     if(props && props.geaendert) props.geaendert(neu);
+  }
+  function standortUmschreiben(){
+    if(!window.confirm(
+         "Diese TSE wird dem Standort \"" + LOCATION_ID + "\" zugeordnet.\n\n"
+       + (eigner ? "Bisher: " + eigner + "\n\n" : "")
+       + "Nur machen, wenn das Gerät wirklich in diesem Restaurant steht. "
+       + "Die Seriennummer der TSE steht auf jedem Bon, in der DSFinV-K und "
+       + "in der Kassenmeldung — und zwar für EINEN Standort.\n\nZuordnen?")) return;
+    window.belksTseStandortSetzen(LOCATION_ID);
+    setEigner(LOCATION_ID);
   }
   return /*#__PURE__*/React.createElement("div", {
     style:{ marginTop:9, background: an ? "#e8f5e9" : "#fafafa",
@@ -11437,7 +11527,37 @@ function FispaySchalterBox(props){
       style:{ fontSize:10, color:"#607d8b", marginTop:5, lineHeight:1.5 } },
       an ? "Jede Barzahlung wird signiert und trägt die TSE-Angaben auf dem Bon. "
          + "Kartenzahlungen laufen weiter wie bisher — das Terminal fehlt noch."
-         : "Der Schalter gilt nur für dieses Gerät. Solange er aus ist, bleibt alles wie bisher."));
+         : "Der Schalter gilt nur für dieses Gerät. Solange er aus ist, bleibt alles wie bisher."),
+
+    /* ═══ v577: ZU WELCHEM STANDORT GEHÖRT DIESE TSE? ═══
+       Der Schalter oben gilt fuer das Geraet. Dieser Vermerk sagt, fuer
+       WEN das Geraet signiert. Steht ein anderer Standort darin, geht
+       hier nichts an die TSE - und das muss man sehen koennen, nicht
+       erst in FISPAY merken. */
+    /*#__PURE__*/React.createElement("div", {
+      style:{ marginTop:8, paddingTop:7, borderTop:"1px solid " + (an ? "#c8e6c9" : "#eee"),
+              fontSize:11, lineHeight:1.6,
+              color: fremd ? "#b71c1c" : "#607d8b" } },
+      eigner
+        ? (fremd
+            ? /*#__PURE__*/React.createElement("div", null,
+                /*#__PURE__*/React.createElement("b", null, "⚠️ Diese TSE gehört zu „" + eigner + "“."),
+                /*#__PURE__*/React.createElement("div", { style:{ marginTop:2 } },
+                  "Hier (" + LOCATION_ID + ") wird nichts signiert und nichts nachgetragen. "
+                + "Eine TSE gehört zu einem Standort — ihre Seriennummer steht auf jedem Bon "
+                + "und in der Kassenmeldung."))
+            : /*#__PURE__*/React.createElement("div", null,
+                "Zugeordnet: ", /*#__PURE__*/React.createElement("b", null, eigner),
+                " — dieses Gerät signiert nur für diesen Standort."))
+        : /*#__PURE__*/React.createElement("div", null,
+            "Noch keinem Standort zugeordnet. Der erste Standort, der einen Beleg "
+          + "signiert, übernimmt sie."),
+      /*#__PURE__*/React.createElement("button", { onClick:standortUmschreiben,
+        style:{ marginTop:6, padding:"5px 9px", borderRadius:7, fontSize:11, fontWeight:700,
+                border:"1px solid " + (fremd ? "#ef9a9a" : "#cfd8dc"),
+                background:"#fff", color: fremd ? "#b71c1c" : "#546e7a", cursor:"pointer" } },
+        fremd ? "Diesem Standort (" + LOCATION_ID + ") zuordnen"
+              : "Standort ändern")));
 }
 
 function FispayBelegBox(props){
@@ -32208,7 +32328,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v576"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v577"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
