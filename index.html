@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v582</title>
+<title>eatDeSi POS v583</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -32534,7 +32534,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v582"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v583"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -35223,6 +35223,15 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
          der Cloud-Abgleich den Tag binnen Sekunden zurueck. */
       try { if (window.belksTagAlsZuMerken) window.belksTagAlsZuMerken(t); } catch (e) {}
     });
+    /* v583: Das Register sofort hochladen. Sonst erfaehrt das zweite
+       Geraet erst beim naechsten Rundlauf davon - oder gar nicht, wenn
+       es die Tage inzwischen selbst wieder hochgeschoben hat. */
+    try {
+      if (typeof pushStateToSupabase === 'function' && window.belksAbschlussTage) {
+        var _reg = window.belksAbschlussTage();
+        setTimeout(function(){ pushStateToSupabase("abschluss_tage", _reg); }, 60);
+      }
+    } catch (e) { console.warn('Abschluss-Register nicht hochgeladen:', e); }
 
     /* ═══ v298: ZUERST DEN KDS PRO SCHLIESSEN ═══
        Der Abschluss leerte completedOrders nur auf diesem Geraet. Die Cloud
@@ -35383,6 +35392,13 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
           _sigTage.forEach(function(t){
             try { if (t && window.belksTagAlsZuMerken) window.belksTagAlsZuMerken(t); } catch(e){}
           });
+          /* v583: Auch von hier aus hochladen - dieses Geraet hat die
+             Tage jetzt im Register, und die Vereinigung in der Cloud
+             soll das wissen. */
+          try {
+            if (typeof pushStateToSupabase === 'function' && window.belksAbschlussTage)
+              pushStateToSupabase("abschluss_tage", window.belksAbschlussTage());
+          } catch(e){}
         } catch(e) { console.warn('Abschluss-Signal: Tage nicht vermerkt', e); }
         // dieses Geraet hat den Abschluss NICHT selbst ausgeloest -> jetzt auch leeren
         // (eigenes Geraet hat completedOrders schon geleert; hier nur sicherstellen)
@@ -48286,6 +48302,113 @@ async function syncOneStateKey(lsKey) {
         }
         return;
       }
+    }
+
+    /* ═══ v583: DAS REGISTER DER ABGESCHLOSSENEN TAGE WIRD VEREINIGT ═══
+       In v582 lag es nur auf dem Geraet. Geraet A schloss die Tage
+       richtig ab, Geraet B wusste nichts davon und zeigte sie weiter als
+       offen - genau das am 19.12. um 21:38.
+
+       Es ist eine Liste von Datumsschluesseln, keine Liste von
+       Datensaetzen - MERGE_LIST_KEYS passt nicht. Hier gilt: VEREINIGEN.
+       Was irgendein Geraet als abgeschlossen kennt, ist abgeschlossen.
+       Die Liste darf nur wachsen. Ein versehentliches Schrumpfen waere
+       schlimmer als ein Tag zuviel darin: ein Tag faelschlich offen
+       laesst sich schliessen, ein faelschlich wieder geoeffneter Tag
+       holt die Belege zurueck in die laufende Kasse.
+
+       Wer einen Tag wirklich wieder oeffnen muss, tut das ueber die
+       Diagnose - und dann auf jedem Geraet. Bewusst unbequem. */
+    if (remoteKey === 'abschluss_tage') {
+      /* Ohne gelesene Cloud nichts hochladen - derselbe Grund wie bei den
+         Benutzern weiter unten: eine fehlgeschlagene Abfrage sieht aus
+         wie eine leere Cloud. */
+      if (!remote && !_schonGelesen(lsKey)) {
+        console.warn('abschluss_tage: Cloud nicht lesbar - kein Hochladen');
+        return;
+      }
+      var _lok  = Array.isArray(local) ? local : [];
+      var _fern = (remote && Array.isArray(remote.value)) ? remote.value : [];
+      var _ver = {};
+      _lok.forEach(function(t){ if (t) _ver[String(t)] = 1; });
+      _fern.forEach(function(t){ if (t) _ver[String(t)] = 1; });
+      var _alle = Object.keys(_ver).sort();
+      if (_alle.length > 800) _alle = _alle.slice(-800);
+      var _str = JSON.stringify(_alle);
+      if (_str !== JSON.stringify(_lok)) {
+        window._syncWriting = true;
+        localStorage.setItem(lsKey, _str);
+        window._syncWriting = false;
+        try {
+          if (!window.__belksZuletztGeschrieben) window.__belksZuletztGeschrieben = {};
+          window.__belksZuletztGeschrieben[lsKey] = _str;
+        } catch(e) {}
+        console.log('Abschluss-Register vereinigt: ' + _alle.length + ' Tage');
+        window.dispatchEvent(new CustomEvent('eatdesi_state_synced', { detail: { key: lsKey, value: _alle } }));
+        window.dispatchEvent(new CustomEvent(lsKey + '_synced', { detail: _alle }));
+      }
+      if (_str !== JSON.stringify(_fern)) {
+        var _jetzt = window.belksJetzt();
+        _setLocalStamp(remoteKey, _jetzt);
+        pushStateToSupabase(remoteKey, _alle);
+      } else if (remote) {
+        _setLocalStamp(remoteKey, remote.updated_at);
+      }
+      return;
+    }
+
+    /* ═══ v583: DAS ABSCHLUSS-ARCHIV WIRD ZUSAMMENGEFÜHRT ═══
+       Abgeschlossen wird an EINEM Geraet. Alle anderen sollen sich von
+       selbst nachziehen - ohne dass dort jemand etwas drueckt.
+       Dafuer reichen die abgeschlossenen Tage allein nicht: ohne das
+       Archiv stuende auf dem zweiten Geraet zwar nichts Offenes mehr,
+       aber auch kein Abschluss. Die Tage waeren einfach verschwunden.
+
+       "Der letzte gewinnt" waere hier gefaehrlich - derselbe Fehler wie
+       einst bei den Storni (v426): eine Liste, die auf ZWEI Geraeten
+       waechst, darf nie so abgeglichen werden. Also: je Datum ein
+       Eintrag, die Belege nach Bon-Nummer vereinigt. Genau das tut
+       belksArchivFalten. */
+    if (remoteKey === 'archive') {
+      if (!remote && !_schonGelesen(lsKey)) {
+        console.warn('archive: Cloud nicht lesbar - kein Hochladen');
+        return;
+      }
+      var _aLok  = Array.isArray(local) ? local : [];
+      var _aFern = (remote && Array.isArray(remote.value)) ? remote.value : [];
+      var _aAlle = (window.belksArchivFalten
+                   ? window.belksArchivFalten(_aFern.concat(_aLok))
+                   : _aLok);
+      /* Schutz: es darf nie WENIGER Belege herauskommen als oertlich
+         schon da waren. Ein Abschluss, der aus dem Archiv verschwindet,
+         ist ein Loch im Kassenbuch. */
+      var _zaehl = function(arr){
+        return (Array.isArray(arr)?arr:[]).reduce(function(n,e){
+          return n + (((e && e.orders) || []).length); }, 0); };
+      if (_zaehl(_aAlle) < _zaehl(_aLok)) {
+        console.warn('Archiv-Abgleich haette Belege verloren - oertlicher Stand bleibt');
+        return;
+      }
+      var _aStr = JSON.stringify(_aAlle);
+      if (_aStr !== JSON.stringify(_aLok)) {
+        window._syncWriting = true;
+        localStorage.setItem(lsKey, _aStr);
+        window._syncWriting = false;
+        try {
+          if (!window.__belksZuletztGeschrieben) window.__belksZuletztGeschrieben = {};
+          window.__belksZuletztGeschrieben[lsKey] = _aStr;
+        } catch(e) {}
+        console.log('Abschluss-Archiv zusammengefuehrt: ' + _aAlle.length + ' Tage');
+        window.dispatchEvent(new CustomEvent('eatdesi_state_synced', { detail: { key: lsKey, value: _aAlle } }));
+        window.dispatchEvent(new CustomEvent(lsKey + '_synced', { detail: _aAlle }));
+      }
+      if (_aStr !== JSON.stringify(_aFern)) {
+        _setLocalStamp(remoteKey, window.belksJetzt());
+        pushStateToSupabase(remoteKey, _aAlle);
+      } else if (remote) {
+        _setLocalStamp(remoteKey, remote.updated_at);
+      }
+      return;
     }
 
     // --- ID-Listen IMMER mergen (Stempel von allen Geraeten zusammenfuehren) ---
