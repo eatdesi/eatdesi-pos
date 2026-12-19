@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v580</title>
+<title>eatDeSi POS v581</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -17921,11 +17921,20 @@ function KassenbuchView({ completedOrders, expenses, printerSettings, onReset })
          laesst sich dort jederzeit nachdrucken. */
       period === "tag" && /*#__PURE__*/React.createElement("button", {
         onClick: function(){
-          try { printBonFor("tag"); } catch(e){ console.warn("Z-Bon beim Abschluss:", e); }
+          /* v581: Nur wenn HEUTE geschlossen wird, ist der heutige Z-Bon
+             der richtige. Wird ein Rueckstand aufgearbeitet, gehoert zu
+             jedem alten Tag sein eigener Bon - und den druckt man im
+             Archiv, wo er nach dem Abschluss steht. Hier den heutigen
+             zu drucken waere das falsche Papier zum falschen Vorgang. */
+          if (!offeneTage.length) {
+            try { printBonFor("tag"); } catch(e){ console.warn("Z-Bon beim Abschluss:", e); }
+          }
           if (onReset) onReset();
         },
         style:{ flex:1, padding:12, borderRadius:10, border:"2px solid #ef5350", background:"#ffebee", color:"#ef5350", cursor:"pointer", fontFamily:"inherit", fontWeight:700, fontSize:11 }
-      }, "\uD83D\uDD04 Tag abschlie\u00dfen")
+      }, offeneTage.length === 0 ? "\uD83D\uDD04 Tag abschlie\u00dfen"
+       : offeneTage.length === 1 ? "\uD83D\uDD04 Vortag abschlie\u00dfen"
+       : "\uD83D\uDD04 " + offeneTage.length + " alte Tage abschlie\u00dfen")
     ),
 
     // -- Stand des Tagesabschlusses (v578) --
@@ -32415,7 +32424,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v580"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v581"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -35064,23 +35073,43 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
        zweiten, leeren TSE-Abschluss, der nur eine Nummer verbraucht.
        Am 16.12. stand genau so eine Nr. 3 mit 0 Belegen.
        Jetzt bestimmt eine Stelle den Tag, und beide Seiten nehmen ihn. */
-    var _abTag = (function(){
+    /* ═══ v581: EIN DRUCK RÄUMT DEN GANZEN RÜCKSTAND ═══
+       v567 nahm je Druck den aeltesten offenen Tag. Richtig gedacht,
+       falsch zu Ende gedacht: Liegen sechs Tage offen, holt man sie so
+       nie ein. Heute schliesst man den 12., morgen den 13. - und der
+       laufende Tag rutscht jeden Abend eine Stelle weiter nach hinten.
+       Er kommt nie dran.
+
+       Darum: Liegt etwas Aelteres offen, wird ALLES Aeltere geschlossen,
+       Tag fuer Tag, jeder mit eigenem Archiv-Eintrag, eigener
+       Tagessicherung und eigenem TSE-Abschluss. Zusammenwerfen waere
+       falsch - jeder Geschaeftstag braucht seine eigene Zahl.
+       Der LAUFENDE Tag bleibt dabei stehen. Er wird am Ende des Service
+       geschlossen, wenn die Kasse gezaehlt ist, mit demselben Knopf. */
+    var _laufend = belksTagKey(new Date());
+    var _alleTage = (function(){
       try {
-        var laufend = belksTagKey(new Date());
         var tage = {};
         (completedOrders || []).forEach(function(o){
           try { var k = belksTagKey(o && o.time); if (k) tage[k] = true; } catch(e){}
         });
-        var alle = Object.keys(tage).sort();
-        /* Der aelteste Tag, der noch offen liegt - sonst der laufende. */
-        return alle.length ? alle[0] : laufend;
-      } catch(e){ return belksTagKey(new Date()); }
+        return Object.keys(tage).sort();
+      } catch(e){ return []; }
     })();
-    try {
-      if (window.belksFispayTagSchliessen) {
-        window.belksFispayTagSchliessen(_abTag, 'Hand');
-      }
-    } catch (e) { console.warn('FISPAY-Tagesabschluss nicht gestartet:', e); }
+    var _aeltere = _alleTage.filter(function(t){ return t < _laufend; });
+    /* Entweder der Rueckstand - oder, wenn keiner da ist, der laufende Tag. */
+    var _abTage = _aeltere.length ? _aeltere : [_laufend];
+    /* Wird der laufende Tag geschlossen? Nur dann werden Tische,
+       Takeaway und KDS geraeumt. Wer um 20:44 den Rueckstand aufarbeitet,
+       darf nicht die besetzten Tische von heute Abend verlieren. */
+    var _schliesstHeute = _abTage.indexOf(_laufend) >= 0;
+    var _abTag = _abTage[_abTage.length - 1];   /* fuer Signal und Merker */
+
+    _abTage.forEach(function(t){
+      try {
+        if (window.belksFispayTagSchliessen) window.belksFispayTagSchliessen(t, 'Hand');
+      } catch (e) { console.warn('FISPAY-Tagesabschluss nicht gestartet:', e); }
+    });
 
     /* ═══ v298: ZUERST DEN KDS PRO SCHLIESSEN ═══
        Der Abschluss leerte completedOrders nur auf diesem Geraet. Die Cloud
@@ -35093,7 +35122,14 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
        Die Bestellung selbst bleibt vollstaendig erhalten - es aendert sich
        nur die Bearbeitungs-Marke, nichts an Betrag, Artikeln oder TSE. */
     try {
-      var _offen = (completedOrders || []).filter(function(o){ return isKdsActive(o); });
+      /* v581: Nur die Karten der Tage, die wirklich geschlossen werden.
+         Beim blossen Aufarbeiten eines Rueckstands darf keine Karte des
+         laufenden Abends auf "ausgeliefert" gesetzt werden - in der
+         Kueche haengt sie dann noch. */
+      var _offen = (completedOrders || []).filter(function(o){
+        if (!isKdsActive(o)) return false;
+        try { return _abTage.indexOf(belksTagKey(o && o.time)) >= 0; } catch(e){ return false; }
+      });
       _offen.forEach(function(o){
         /* v301: beim Abschluss auch die Fahrer-Merkzettel entfernen */
         var nn = setKdsMarkerInNote(belksFahrerSpurenLoeschen(o.note), 'delivered');
@@ -35113,60 +35149,64 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
     } catch(e) { console.warn('KDS-Abschluss:', e); }
     // 1) lokal archivieren + leeren
     /* v567: Der Archiv-Eintrag traegt den Tag, der geschlossen wird -
-       nicht den, an dem jemand auf den Knopf drueckt. */
-    const key = (function(){
-      var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(_abTag || ""));
+       nicht den, an dem jemand auf den Knopf drueckt.
+       v581: Und das fuer JEDEN Tag der Liste, einzeln. */
+    const _isoZuKey = function(iso){
+      var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
       return m ? (m[3] + "." + m[2] + "." + m[1]) : new Date().toLocaleDateString("de-DE");
-    })();
-    /* Und nur die Bestellungen dieses Tages. Was zu einem spaeteren
-       Geschaeftstag gehoert, bleibt liegen - sonst stuende es unter
-       dem falschen Datum im Archiv und im Z-Bon. */
-    const _abDavon = (completedOrders || []).filter(function(o){
-      try { return belksTagKey(o && o.time) === _abTag; } catch(e){ return true; } });
-    const _abRest  = (completedOrders || []).filter(function(o){
-      try { return belksTagKey(o && o.time) !== _abTag; } catch(e){ return false; } });
-    const _abAusg  = (expenses || []).filter(function(e){
-      try { return belksTagKey(e && e.time) === _abTag; } catch(x){ return true; } });
-    const _abAusgRest = (expenses || []).filter(function(e){
-      try { return belksTagKey(e && e.time) !== _abTag; } catch(x){ return false; } });
+    };
+    const key = _isoZuKey(_abTag);          /* der zuletzt geschlossene - fuers Signal */
     const arch = LS.get("eatdesi_archive", []) || [];
-    /* v548: mit Zeitstempel. Treffen beim Abgleich zwei Eintraege
-       desselben Geschaeftstags von zwei Geraeten aufeinander, ist das
-       die einzige Angabe, an der sich entscheiden laesst, welcher der
-       neuere ist. Ohne sie galt dieser Eintrag als uralt und verlor
-       gegen jeden anderen. */
-    arch.push({ date: key, orders: _abDavon, expenses: _abAusg,
-                time: new Date().toISOString() });
+
+    _abTage.forEach(function(t){
+      var tKey = _isoZuKey(t);
+      /* Nur die Bestellungen dieses Tages. Was zu einem anderen
+         Geschaeftstag gehoert, bleibt liegen - sonst stuende es unter
+         dem falschen Datum im Archiv und im Z-Bon. */
+      var davon = (completedOrders || []).filter(function(o){
+        try { return belksTagKey(o && o.time) === t; } catch(e){ return false; } });
+      var ausg  = (expenses || []).filter(function(e){
+        try { return belksTagKey(e && e.time) === t; } catch(x){ return false; } });
+      /* v548: mit Zeitstempel. Treffen beim Abgleich zwei Eintraege
+         desselben Geschaeftstags von zwei Geraeten aufeinander, ist das
+         die einzige Angabe, an der sich entscheiden laesst, welcher der
+         neuere ist. */
+      arch.push({ date: tKey, orders: davon, expenses: ausg,
+                  time: new Date().toISOString() });
+
+      /* ═══ v307: TAGESEXPORT ZUERST ═══
+         Direkt danach wird completedOrders geleert - wer die Datei spaeter
+         schreibt, schreibt eine leere Datei. Der Merkzettel wird VOR dem
+         Speichern gesetzt und nur bei Erfolg wieder entfernt. */
+      try {
+        belksExportOffenSetzen(tKey);
+        /* v506: Nur das benannte Sicherungsgeraet schreibt die Tagesdatei. */
+        if (!window.belksIstSicherungsGeraet()) {
+          console.log('Tagesexport: dieses Geraet ist nicht das Sicherungsgeraet - Datei wird dort geschrieben');
+        } else {
+          const erg = belksTagSichern(davon, tKey, belksDeZuIso(tKey), function (txt) {
+            try { belksExportOffenSetzen(tKey); } catch (e2) {}
+            alert(txt);
+          }, ausg);
+          if (erg.ok) belksExportOffenLoeschen();
+          /* v309: Konnte die App keine Datei ablegen, bleibt der Merkzettel
+             stehen - und der Chef sieht auf der Startseite, dass der Tag noch
+             zu sichern ist. Kein stilles Verschlucken mehr. */
+          else if (erg.weg === 'app_ohne_plugin')
+            alert("\u26A0\uFE0F Der Tagesexport f\u00FCr " + tKey + " konnte nicht als Datei abgelegt werden.\n\n" +
+                  "Diese App-Version (WebView) kann das noch nicht. Die Bestellungen sind in der Cloud " +
+                  "und im Archiv sicher \u2013 auf der Startseite steht jetzt ein Hinweis, damit der Tag " +
+                  "sp\u00E4ter in Chrome gesichert werden kann.");
+        }
+      } catch (e) { console.warn("Tagesexport " + tKey + ":", e); }
+    });
     LS.set("eatdesi_archive", arch);
-    /* ═══ v307: TAGESEXPORT ZUERST ═══
-       Direkt danach wird completedOrders geleert - wer die Datei spaeter
-       schreibt, schreibt eine leere Datei. Der Merkzettel wird VOR dem
-       Speichern gesetzt und nur bei Erfolg wieder entfernt: bricht das
-       Speichern ab, meldet sich die Startseite am naechsten Morgen. */
-    try {
-      belksExportOffenSetzen(key);
-      /* v506: Nur das benannte Sicherungsgeraet schreibt die Tagesdatei.
-         Ist keins benannt, bleibt es beim alten Verhalten. */
-      if (!window.belksIstSicherungsGeraet()) {
-        console.log('Tagesexport: dieses Geraet ist nicht das Sicherungsgeraet - Datei wird dort geschrieben');
-      } else {
-      const erg = belksTagSichern(_abDavon, key, belksDeZuIso(key), function (txt) {
-        /* Schreiben doch fehlgeschlagen -> Merkzettel wieder setzen, damit
-           die Startseite morgen erinnert. */
-        try { belksExportOffenSetzen(key); } catch (e2) {}
-        alert(txt);
-      }, expenses);
-      if (erg.ok) belksExportOffenLoeschen();
-      /* v309: Konnte die App keine Datei ablegen, bleibt der Merkzettel
-         stehen - und der Chef sieht auf der Startseite, dass der Tag noch
-         zu sichern ist. Kein stilles Verschlucken mehr. */
-      else if (erg.weg === 'app_ohne_plugin')
-        alert("\u26A0\uFE0F Der Tagesexport konnte nicht als Datei abgelegt werden.\n\n" +
-              "Diese App-Version (WebView) kann das noch nicht. Die Bestellungen sind in der Cloud " +
-              "und im Archiv sicher \u2013 auf der Startseite steht jetzt ein Hinweis, damit der Tag " +
-              "sp\u00E4ter in Chrome gesichert werden kann.");
-      }
-    } catch (e) { console.warn("Tagesexport:", e); }
+
+    /* Alles, was zu keinem der geschlossenen Tage gehoert, bleibt. */
+    const _abRest = (completedOrders || []).filter(function(o){
+      try { return _abTage.indexOf(belksTagKey(o && o.time)) < 0; } catch(e){ return true; } });
+    const _abAusgRest = (expenses || []).filter(function(e){
+      try { return _abTage.indexOf(belksTagKey(e && e.time)) < 0; } catch(x){ return true; } });
     /* v567: Was zu einem spaeteren Geschaeftstag gehoert, bleibt. */
     setCompletedOrders(_abRest);
     setExpenses(_abAusgRest);
@@ -35174,18 +35214,32 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
        versucht er ihn in der Nacht ein zweites Mal. */
     try { LS.set("eatdesi_last_autoclose", _abTag); } catch(e){}
     try { LS.set("eatdesi_autoclose_grund", null); } catch(e){}
-    setTableOrders({});      // alle Tische ebenfalls leeren
-    setTakeaway([]);
-    LS.set("eatdesi_tableorders", {});
-    LS.set("eatdesi_takeaway", []);
-    /* v324: Jetzt sind alle Tische zu - der richtige Moment, die
-       Löschmarken zu entfernen, lokal und in der Cloud. */
-    try {
-      const gw = belksGrabsteineWeg();
-      if (gw.ok && gw.anzahl) console.log("Tagesabschluss: " + gw.anzahl
-        + " kurze Grabstein(e) entfernt \u2013 fiskalische bleiben (v405)");
-      else if (!gw.ok) console.warn("Grabsteine nicht entfernt: " + gw.grund);
-    } catch (e) {}
+
+    /* ═══ v581: DAS HAUS WIRD NUR GERÄUMT, WENN HEUTE ZU IST ═══
+       Hier stand setTableOrders({}) ohne Bedingung. Wer um 20:44 den
+       Rueckstand vom 12. Dezember aufarbeitet, haette damit die
+       besetzten Tische des laufenden Abends verloren - Gaeste sitzen
+       noch da, die Bestellung ist weg.
+       Tische, Takeaway, KDS-Karten und Grabsteine gehoeren zum
+       laufenden Tag. Sie werden geraeumt, wenn DIESER geschlossen wird,
+       und sonst nicht. */
+    if (_schliesstHeute) {
+      setTableOrders({});      // alle Tische ebenfalls leeren
+      setTakeaway([]);
+      LS.set("eatdesi_tableorders", {});
+      LS.set("eatdesi_takeaway", []);
+      /* v324: Jetzt sind alle Tische zu - der richtige Moment, die
+         Löschmarken zu entfernen, lokal und in der Cloud. */
+      try {
+        const gw = belksGrabsteineWeg();
+        if (gw.ok && gw.anzahl) console.log("Tagesabschluss: " + gw.anzahl
+          + " kurze Grabstein(e) entfernt \u2013 fiskalische bleiben (v405)");
+        else if (!gw.ok) console.warn("Grabsteine nicht entfernt: " + gw.grund);
+      } catch (e) {}
+    } else {
+      console.log("Tagesabschluss: nur Rueckstand gebucht (" + _abTage.join(", ")
+        + ") - Tische und Takeaway des laufenden Tages bleiben stehen");
+    }
     // 2) Signal an alle Geraete senden (eindeutiger Zeitstempel)
     const signal = { ts: Date.now(), by: (loggedInUser && loggedInUser.name) || "?", date: key };
     LS.set("eatdesi_abschluss_signal", signal);
@@ -35836,8 +35890,36 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
   },
     /*#__PURE__*/React.createElement("div", { style:{ background:"#fff", borderRadius:16, padding:24, maxWidth:320, width:"100%", textAlign:"center" } },
       /*#__PURE__*/React.createElement("div", { style:{ fontSize:36, marginBottom:8 } }, "🧾"),
-      /*#__PURE__*/React.createElement("div", { style:{ fontWeight:800, fontSize:17, marginBottom:8 } }, "Tagesabschluss?"),
-      /*#__PURE__*/React.createElement("div", { style:{ fontSize:13, color:"#888", marginBottom:20 } }, "Alle heutigen Bestellungen werden archiviert. Diese Aktion kann nicht rückgängig gemacht werden."),
+      /* ═══ v581: DIE RÜCKFRAGE MUSS SAGEN, WAS PASSIERT ═══
+         Hier stand immer "Alle heutigen Bestellungen werden archiviert" -
+         auch dann, wenn in Wahrheit sechs alte Tage gebucht wurden und
+         heute stehen blieb. Wer das liest und auf einen besetzten Tisch
+         schaut, kann nur erschrecken. */
+      (function(){
+        var laufend = belksTagKey(new Date());
+        var tage = {};
+        (completedOrders || []).forEach(function(o){
+          try { var k = belksTagKey(o && o.time); if (k) tage[k] = true; } catch(e){}
+        });
+        var aeltere = Object.keys(tage).sort().filter(function(t){ return t < laufend; });
+        var deTag = function(t){ return window.belksTagDe ? window.belksTagDe(t) : t; };
+        return /*#__PURE__*/React.createElement(React.Fragment, null,
+          /*#__PURE__*/React.createElement("div", { style:{ fontWeight:800, fontSize:17, marginBottom:8 } },
+            aeltere.length ? "Rückstand abschließen?" : "Tagesabschluss?"),
+          /*#__PURE__*/React.createElement("div", { style:{ fontSize:13, color:"#666", marginBottom:20, lineHeight:1.55 } },
+            aeltere.length
+              ? [ (aeltere.length === 1
+                    ? "Der " + deTag(aeltere[0]) + " wird abgeschlossen"
+                    : aeltere.length + " ältere Tage werden nacheinander abgeschlossen: "
+                      + aeltere.map(deTag).join(", ")),
+                  " — jeder mit eigenem Z-Bon im Archiv.",
+                  /*#__PURE__*/React.createElement("div", { key:"h", style:{ marginTop:8, fontWeight:700, color:"#2e7d32" } },
+                    "Der heutige Tag bleibt offen. Tische und Takeaway werden nicht geräumt.") ]
+              : [ "Der heutige Tag (" + deTag(laufend) + ") wird abgeschlossen. ",
+                  "Tische, Takeaway und Küchenkarten werden geräumt.",
+                  /*#__PURE__*/React.createElement("div", { key:"w", style:{ marginTop:8, fontWeight:700, color:"#b71c1c" } },
+                    "Das lässt sich nicht rückgängig machen.") ]));
+      })(),
       /*#__PURE__*/React.createElement("div", { style:{ display:"flex", gap:10 } },
         /*#__PURE__*/React.createElement("button", {
           onClick: ()=>setShowResetConfirm(false),
