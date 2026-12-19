@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v578</title>
+<title>eatDeSi POS v579</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -10000,12 +10000,9 @@ window.belksFispayBeleg = async function(bestellung, o){
   /* Die Namen links sind die, die der Bondruck und das Protokoll
      dieser Kasse seit jeher benutzen. Der Beleg soll sich nicht
      aendern, nur weil die Signatur jetzt von woanders kommt. */
-  /* v577: Der erste Standort, der wirklich einen Beleg signiert hat,
-     bekommt die Kopplung zugeschrieben. Erst ab hier, nicht schon beim
-     Oeffnen der Ansicht: wer nur hineinschaut, soll keinen Standort
-     festschreiben. Ab dem zweiten Beleg steht der Vermerk und der
-     Riegel oben greift. */
-  try { window.belksTseStandortUebernehmen && window.belksTseStandortUebernehmen(); } catch(e){ }
+  /* v579: Hier stand die stille Uebernahme des Standorts. Sie ist weg -
+     eine Warteschlange darf das nicht entscheiden. Siehe
+     belksTseFremderStandort. */
 
   var ergebnis = {
     mode: "fispay",
@@ -10766,6 +10763,18 @@ window.belksOffeneFremdbelege = function(zeilen, o){
   o = o || {};
   var jetzt = o.jetztMs || Date.now();
   var grenze = jetzt - (o.stunden || BELKS_FREMD_STUNDEN) * 3600000;
+  /* ═══ v579: NICHT HINTER DIE ZUORDNUNG ZURÜCK ═══
+     Am 19.12. hat diese Schlange in eatDeSi Fritzlar elf Bestellungen
+     aus dem laufenden Betrieb signiert - 378,90 EUR, alle um 11:26.
+     Das Fenster von 48 Stunden allein genuegt nicht: Es reicht in eine
+     Zeit zurueck, in der dieser Standort gar keine TSE hatte. Solche
+     Belege sind mit einem Ausfallvermerk gedruckt worden; sie
+     nachtraeglich zu signieren macht aus einem dokumentierten Ausfall
+     einen stillen Widerspruch zwischen Bon und Journal.
+     Es zaehlt daher der spaetere der beiden Zeitpunkte. */
+  var seit = (o.seitMs != null) ? o.seitMs
+           : (window.belksTseStandortSeitMs ? window.belksTseStandortSeitMs() : 0);
+  if(isFinite(seit) && seit > grenze) grenze = seit;
   var erledigt = {};
   (o.erledigt || []).forEach(function(b){ erledigt[String(b)] = 1; });
   var eigene = {};
@@ -11431,20 +11440,46 @@ window.belksTseStandort = function(){
   try { return window.localStorage.getItem(BELKS_TSE_STANDORT_LAGER) || null; }
   catch(e){ return null; }
 };
+var BELKS_TSE_STANDORT_SEIT = "belks_fispay_standort_seit";
+
 window.belksTseStandortSetzen = function(id){
   try {
-    if(id) window.localStorage.setItem(BELKS_TSE_STANDORT_LAGER, String(id));
-    else   window.localStorage.removeItem(BELKS_TSE_STANDORT_LAGER);
+    if(id){
+      window.localStorage.setItem(BELKS_TSE_STANDORT_LAGER, String(id));
+      /* ═══ v579: AB WANN GEHÖRT SIE DIESEM STANDORT? ═══
+         Die Warteschlange greift 48 Stunden zurueck. Ohne diese Grenze
+         wuerde eine frische Zuordnung den ganzen Rueckstand des
+         Standorts nachtraeglich signieren - Belege, die zur Zeit ihrer
+         Entstehung gar keine TSE hatten. Ab hier zaehlt. */
+      window.localStorage.setItem(BELKS_TSE_STANDORT_SEIT, new Date().toISOString());
+    } else {
+      window.localStorage.removeItem(BELKS_TSE_STANDORT_LAGER);
+      window.localStorage.removeItem(BELKS_TSE_STANDORT_SEIT);
+    }
   } catch(e){ }
 };
-/* Noch kein Vermerk? Dann uebernimmt der erste Standort, der wirklich
-   signiert, die Kopplung. Das ist der, an dem das Geraet steht. */
-window.belksTseStandortUebernehmen = function(){
-  if(!window.belksTseStandort()) window.belksTseStandortSetzen(LOCATION_ID);
+window.belksTseStandortSeitMs = function(){
+  try {
+    var t = new Date(window.localStorage.getItem(BELKS_TSE_STANDORT_SEIT) || 0).getTime();
+    return isFinite(t) ? t : 0;
+  } catch(e){ return 0; }
 };
+window.belksTseStandortFehlt = function(){ return !window.belksTseStandort(); };
+
+/* ═══ v579: OHNE ZUORDNUNG WIRD NIRGENDS SIGNIERT ═══
+   In v577 uebernahm der erste Standort, der einen Beleg signierte, die
+   Kopplung. Gedacht war an eine Buchung an der Kasse - gekommen ist am
+   19.12. um 11:26 die Webshop-Warteschlange in eatDeSi Fritzlar. Sie
+   arbeitet unbeaufsichtigt, hat elf Belege signiert und dabei gleich
+   noch den Standort fuer sich beansprucht.
+   Eine Zuordnung, die ueber Jahre auf jedem Bon und in der Kassen-
+   meldung steht, darf kein Hintergrundlauf nebenbei festlegen. Sie
+   entsteht beim Koppeln oder durch einen bewussten Tipper im TSE-Menue
+   - sonst gar nicht, und bis dahin wird nicht signiert. */
 window.belksTseFremderStandort = function(){
   var eigner = window.belksTseStandort();
-  return !!eigner && String(eigner) !== String(LOCATION_ID);
+  if(!eigner) return true;
+  return String(eigner) !== String(LOCATION_ID);
 };
 
 window.belksFispayGrund = function(order){
@@ -11492,6 +11527,7 @@ function FispaySchalterBox(props){
   /* v577: Zu welchem Standort gehoert diese Kopplung? */
   var _o = React.useState(window.belksTseStandort()), eigner = _o[0], setEigner = _o[1];
   var fremd = !!eigner && String(eigner) !== String(LOCATION_ID);
+  var fehlt = !eigner;   /* v579: ohne Zuordnung wird ebenfalls nicht signiert */
   function um(){
     var neu = !an;
     window.belksFispaySignierenSetzen(neu);
@@ -11537,7 +11573,7 @@ function FispaySchalterBox(props){
     /*#__PURE__*/React.createElement("div", {
       style:{ marginTop:8, paddingTop:7, borderTop:"1px solid " + (an ? "#c8e6c9" : "#eee"),
               fontSize:11, lineHeight:1.6,
-              color: fremd ? "#b71c1c" : "#607d8b" } },
+              color: (fremd || fehlt) ? "#b71c1c" : "#607d8b" } },
       eigner
         ? (fremd
             ? /*#__PURE__*/React.createElement("div", null,
@@ -11550,14 +11586,19 @@ function FispaySchalterBox(props){
                 "Zugeordnet: ", /*#__PURE__*/React.createElement("b", null, eigner),
                 " — dieses Gerät signiert nur für diesen Standort."))
         : /*#__PURE__*/React.createElement("div", null,
-            "Noch keinem Standort zugeordnet. Der erste Standort, der einen Beleg "
-          + "signiert, übernimmt sie."),
+            /*#__PURE__*/React.createElement("b", null, "\u26A0\uFE0F Diese TSE ist noch keinem Standort zugeordnet."),
+            /*#__PURE__*/React.createElement("div", { style:{ marginTop:2 } },
+              "Solange das so ist, wird nichts signiert \u2014 auch nicht von den "
+            + "Warteschlangen im Hintergrund. Die Zuordnung bleibt jahrelang auf "
+            + "jedem Bon und in der Kassenmeldung stehen, deshalb entsteht sie "
+            + "nur durch einen bewussten Tipper.")),
       /*#__PURE__*/React.createElement("button", { onClick:standortUmschreiben,
         style:{ marginTop:6, padding:"5px 9px", borderRadius:7, fontSize:11, fontWeight:700,
-                border:"1px solid " + (fremd ? "#ef9a9a" : "#cfd8dc"),
-                background:"#fff", color: fremd ? "#b71c1c" : "#546e7a", cursor:"pointer" } },
-        fremd ? "Diesem Standort (" + LOCATION_ID + ") zuordnen"
-              : "Standort ändern")));
+                border:"1px solid " + ((fremd || fehlt) ? "#ef9a9a" : "#cfd8dc"),
+                background: fehlt ? "#ffebee" : "#fff",
+                color: (fremd || fehlt) ? "#b71c1c" : "#546e7a", cursor:"pointer" } },
+        (fremd || fehlt) ? "Diesem Standort (" + LOCATION_ID + ") zuordnen"
+                         : "Standort ändern")));
 }
 
 function FispayBelegBox(props){
@@ -32358,7 +32399,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v578"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v579"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
