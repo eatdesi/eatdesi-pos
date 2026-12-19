@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v581</title>
+<title>eatDeSi POS v582</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8031,6 +8031,103 @@ function belksTagDe(iso){
   return (t.length === 3) ? (t[2] + "." + t[1] + "." + t[0]) : String(iso || "");
 }
 window.belksTagDe = belksTagDe;
+/* v582: Der Abgleich liegt in einem anderen Script-Block und braucht
+   den Geschaeftstag. Ohne das hier kennt er ihn dort nicht. */
+window.belksTagKey = belksTagKey;
+
+/* ═══ v582: WELCHE GESCHÄFTSTAGE SIND ABGESCHLOSSEN ═══
+   Der Tagesabschluss leerte die Kasse nur oertlich. Der Cloud-Abgleich
+   holt aber die letzten SIEBEN Tage aus eatdesi_orders zurueck - also
+   standen die eben geschlossenen Tage Sekunden spaeter wieder da,
+   samt Warnung "6 Tage sind noch nicht abgeschlossen".
+   Genau deshalb wurde ein Tag nie zu: nicht der Abschluss war falsch,
+   sondern der Weg zurueck.
+
+   Hier steht, welche Tage zu sind. Der Abgleich laesst sie dann drueben.
+   Die Belege selbst bleiben unangetastet - in der Cloud, im Archiv und
+   bei der TSE. Geschlossen heisst nur: nicht mehr in der laufenden
+   Kasse. */
+var BELKS_ABSCHLUSS_TAGE = "eatdesi_abschluss_tage";
+window.belksAbschlussTage = function(){
+  try {
+    var a = JSON.parse(localStorage.getItem(BELKS_ABSCHLUSS_TAGE) || "[]");
+    return Array.isArray(a) ? a : [];
+  } catch(e){ return []; }
+};
+window.belksTagIstZu = function(iso){
+  if (!iso) return false;
+  return window.belksAbschlussTage().indexOf(String(iso)) >= 0;
+};
+window.belksTagAlsZuMerken = function(iso){
+  if (!iso) return false;
+  try {
+    var a = window.belksAbschlussTage();
+    if (a.indexOf(String(iso)) >= 0) return false;
+    a.push(String(iso));
+    a.sort();
+    /* Mehr als zwei Jahre braucht niemand - der Abruf reicht ohnehin
+       nur sieben Tage zurueck. */
+    if (a.length > 800) a = a.slice(-800);
+    localStorage.setItem(BELKS_ABSCHLUSS_TAGE, JSON.stringify(a));
+    return true;
+  } catch(e){ return false; }
+};
+/* Ein Tag, den jemand wieder oeffnen muss (Fehlabschluss). Nur ueber die
+   Diagnose erreichbar, nicht im Alltagsweg. */
+/* ═══ v582: EIN TAG, EIN ARCHIV-EINTRAG ═══
+   Der Abschluss legte bisher bei jedem Druck einen NEUEN Eintrag an.
+   Weil der Abgleich die Belege danach zurueckholte, drueckte der Chef
+   mehrmals - und der 12.12. stand dann mit 81,10 EUR und noch einmal
+   mit 16,80 EUR im Archiv. Zwei Zahlen fuer einen Geschaeftstag, keine
+   davon vollstaendig.
+   Hier werden Eintraege desselben Datums zu einem gefaltet, die Belege
+   nach Bon-Nummer vereinigt. Das heilt auch, was schon doppelt steht. */
+window.belksArchivFalten = function(arch){
+  if (!Array.isArray(arch)) return [];
+  var nachDatum = {}, reihe = [];
+  arch.forEach(function(e){
+    if (!e || !e.date) { reihe.push(e); return; }
+    var da = nachDatum[e.date];
+    if (!da) {
+      da = { date: e.date, orders: [], expenses: [],
+             time: e.time || new Date().toISOString() };
+      if (e.auto) da.auto = true;
+      if (e.nachgetragen) da.nachgetragen = true;
+      nachDatum[e.date] = da; reihe.push(da);
+    }
+    /* Der juengste Zeitstempel gewinnt - er sagt, wann zuletzt
+       geschlossen wurde. */
+    try { if (e.time && String(e.time) > String(da.time)) da.time = e.time; } catch(x){}
+    if (e.nachgetragen) da.nachgetragen = true;
+    (e.orders || []).forEach(function(o){
+      if (!o) return;
+      var drin = da.orders.some(function(x){
+        return x && String(x.bonNr) === String(o.bonNr); });
+      if (!drin) da.orders.push(o);
+    });
+    (e.expenses || []).forEach(function(a){
+      if (!a) return;
+      var drin = da.expenses.some(function(x){
+        try { return x && String(x.time) === String(a.time)
+                     && String(x.betrag) === String(a.betrag); } catch(y){ return false; }
+      });
+      if (!drin) da.expenses.push(a);
+    });
+  });
+  reihe.forEach(function(e){
+    if (e && Array.isArray(e.orders))
+      e.orders.sort(function(a,b){ return new Date(a && a.time) - new Date(b && b.time); });
+  });
+  return reihe;
+};
+
+window.belksTagWiederOeffnen = function(iso){
+  try {
+    var a = window.belksAbschlussTage().filter(function(t){ return t !== String(iso); });
+    localStorage.setItem(BELKS_ABSCHLUSS_TAGE, JSON.stringify(a));
+    return true;
+  } catch(e){ return false; }
+};
 
 /* ═══ v576: EIN MITARBEITER WIRD AN ZWEI STELLEN ANGELEGT ═══
    Einmal unter "User Management", einmal in der Zeiterfassung. Beide
@@ -17724,13 +17821,26 @@ function KassenbuchView({ completedOrders, expenses, printerSettings, onReset })
     (completedOrders || []).forEach(function(o){
       try { const k = belksTagKey(o && o.time); if (k && k !== laufend) tage[k] = true; } catch(e){}
     });
+    /* v582: Was schon als abgeschlossen vermerkt ist, gilt als zu -
+       auch wenn ein Beleg auf einem Umweg zurueckgekommen sein sollte.
+       Der Vermerk ist die Wahrheit, nicht die Liste. */
+    try {
+      if (window.belksTagIstZu)
+        Object.keys(tage).forEach(function(t){ if (window.belksTagIstZu(t)) delete tage[t]; });
+    } catch(e){}
     return Object.keys(tage).sort();
   }, [completedOrders]);
 
   const [period, setPeriod] = React.useState("tag");
   const [selWeek, setSelWeek] = React.useState(0);  // 0 = current, -1 = last, etc.
   const [selMonth, setSelMonth] = React.useState(0);
-  const archive = LS.get("eatdesi_archive", []);
+  /* v582: Beim Anzeigen gefaltet - sonst steht derselbe Geschaeftstag
+     mit zwei Teilbetraegen untereinander. */
+  const archive = (function(){
+    var roh = LS.get("eatdesi_archive", []) || [];
+    try { return window.belksArchivFalten ? window.belksArchivFalten(roh) : roh; }
+    catch(e){ return roh; }
+  })();
 
   // -- Date helpers --
   const getDateRange = () => {
@@ -17965,8 +18075,8 @@ function KassenbuchView({ completedOrders, expenses, printerSettings, onReset })
                   "Kein älterer Tag offen."),
             /*#__PURE__*/React.createElement("div", { style:{ fontSize:11, color:"#888", marginTop:2, lineHeight:1.5 } },
               tage.length
-                ? "Der Knopf „Tag abschließen“ nimmt immer den ältesten offenen Tag und nennt ihn. "
-                + "So oft drücken, bis hier nichts mehr steht."
+                ? "Ein Druck auf „" + tage.length + " alte Tage abschließen“ bucht sie nacheinander – "
+                + "jeden mit eigenem Z-Bon im Archiv. Der heutige Tag bleibt dabei offen."
                 : "Der Tagesabschluss wird von Hand gemacht – am Ende des Service, wenn die Kasse gezählt ist. "
                 + "Ein Knopf druckt den Z-Bon und schließt Kasse und TSE zusammen."),
             lastAutoClose ? /*#__PURE__*/React.createElement("div", {
@@ -32424,7 +32534,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v581"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v582"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -35109,6 +35219,9 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
       try {
         if (window.belksFispayTagSchliessen) window.belksFispayTagSchliessen(t, 'Hand');
       } catch (e) { console.warn('FISPAY-Tagesabschluss nicht gestartet:', e); }
+      /* v582: Und festhalten, DASS er zu ist. Ohne diesen Vermerk holt
+         der Cloud-Abgleich den Tag binnen Sekunden zurueck. */
+      try { if (window.belksTagAlsZuMerken) window.belksTagAlsZuMerken(t); } catch (e) {}
     });
 
     /* ═══ v298: ZUERST DEN KDS PRO SCHLIESSEN ═══
@@ -35200,7 +35313,9 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
         }
       } catch (e) { console.warn("Tagesexport " + tKey + ":", e); }
     });
-    LS.set("eatdesi_archive", arch);
+    /* v582: Zusammenfalten, bevor es abgelegt wird - ein Tag, ein
+       Eintrag, auch wenn schon doppelt dastand. */
+    LS.set("eatdesi_archive", window.belksArchivFalten ? window.belksArchivFalten(arch) : arch);
 
     /* Alles, was zu keinem der geschlossenen Tage gehoert, bleibt. */
     const _abRest = (completedOrders || []).filter(function(o){
@@ -35241,7 +35356,11 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
         + ") - Tische und Takeaway des laufenden Tages bleiben stehen");
     }
     // 2) Signal an alle Geraete senden (eindeutiger Zeitstempel)
-    const signal = { ts: Date.now(), by: (loggedInUser && loggedInUser.name) || "?", date: key };
+    /* v582: Die Tage mitschicken, damit das zweite Geraet sie ebenfalls
+       als zu vermerkt - sonst haelt es sie weiter fuer offen und sein
+       Abgleich schiebt sie diesem hier wieder herueber. */
+    const signal = { ts: Date.now(), by: (loggedInUser && loggedInUser.name) || "?", date: key,
+                     tage: _abTage.slice() };
     LS.set("eatdesi_abschluss_signal", signal);
     // sofort pushen, nicht erst beim naechsten Loop
     setTimeout(function(){ pushStateToSupabase("abschluss_signal", signal); }, 100);
@@ -35256,6 +35375,15 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
         const lastSeen = parseInt(LS.get("eatdesi_abschluss_seen", 0) || 0, 10);
         if (sig.ts <= lastSeen) return;
         LS.set("eatdesi_abschluss_seen", sig.ts);
+        /* v582: Erst vermerken, DANN leeren - sonst holt der naechste
+           Abgleich die Belege sofort zurueck. */
+        try {
+          var _sigTage = (sig.tage && sig.tage.length) ? sig.tage
+                       : (sig.date ? [belksDeZuIso(sig.date)] : []);
+          _sigTage.forEach(function(t){
+            try { if (t && window.belksTagAlsZuMerken) window.belksTagAlsZuMerken(t); } catch(e){}
+          });
+        } catch(e) { console.warn('Abschluss-Signal: Tage nicht vermerkt', e); }
         // dieses Geraet hat den Abschluss NICHT selbst ausgeloest -> jetzt auch leeren
         // (eigenes Geraet hat completedOrders schon geleert; hier nur sicherstellen)
         const arch = LS.get("eatdesi_archive", []) || [];
@@ -46327,6 +46455,67 @@ function mergeRemoteOrders(remoteOrders) {
   var mergedArr = Object.keys(remoteByBon).map(function(k){ return remoteByBon[k]; })
     .concat(nurLokal)
     .sort(function(a,b){ return new Date(a.time) - new Date(b.time); });
+
+  /* ═══ v582: EIN ABGESCHLOSSENER TAG KOMMT NICHT ZURÜCK ═══
+     Der Abruf oben holt die letzten SIEBEN Tage. Ohne diese Stelle
+     schrieb er jeden eben abgeschlossenen Tag wieder in die laufende
+     Kasse - der Chef drueckte "Tag abschliessen", das Archiv fuellte
+     sich, und Sekunden spaeter stand die Warnung "6 Tage sind noch
+     nicht abgeschlossen" erneut da. Deshalb wurde nie ein Tag zu.
+
+     Ein Nachzuegler - eine Webshop-Bestellung, die nach dem Abschluss
+     eintrifft - darf dabei nicht verschwinden. Er wandert in den
+     Archiv-Eintrag seines Tages. Geld, das im Kassenbuch fehlt, waere
+     der schlimmere Fehler. */
+  try {
+    var _tagVon = window.belksTagKey;
+    if (_tagVon && window.belksTagIstZu && window.belksAbschlussTage().length) {
+      var _lebend = [], _spaet = [];
+      mergedArr.forEach(function(o){
+        var k = null;
+        try { k = o && o.time ? _tagVon(o.time) : null; } catch(e){ k = null; }
+        /* Ohne brauchbare Zeit bleibt der Beleg in der Kasse. Lieber
+           sichtbar an der falschen Stelle als stillschweigend weg. */
+        if (k && window.belksTagIstZu(k)) _spaet.push({ tag: k, o: o });
+        else _lebend.push(o);
+      });
+      if (_spaet.length) {
+        var _arch = [];
+        try { _arch = JSON.parse(localStorage.getItem('eatdesi_archive') || '[]') || []; } catch(e){ _arch = []; }
+        var _neu = 0;
+        _spaet.forEach(function(e){
+          var deTag = window.belksTagDe ? window.belksTagDe(e.tag) : e.tag;
+          var eintrag = null;
+          for (var i = _arch.length - 1; i >= 0; i--) {
+            if (_arch[i] && _arch[i].date === deTag) { eintrag = _arch[i]; break; }
+          }
+          if (!eintrag) {
+            /* Kein Eintrag da - also einen anlegen, statt den Beleg zu
+               verlieren. Kommt vor, wenn ein zweites Geraet den Tag
+               geschlossen hat und dieses hier nur den Vermerk kennt. */
+            eintrag = { date: deTag, orders: [], expenses: [],
+                        time: new Date().toISOString(), nachgetragen: true };
+            _arch.push(eintrag);
+          }
+          if (!Array.isArray(eintrag.orders)) eintrag.orders = [];
+          var drin = eintrag.orders.some(function(x){
+            return x && e.o && String(x.bonNr) === String(e.o.bonNr); });
+          if (!drin) {
+            eintrag.orders.push(e.o);
+            eintrag.nachgetragen = true;
+            _neu++;
+          }
+        });
+        if (_neu) {
+          try { localStorage.setItem('eatdesi_archive', JSON.stringify(_arch)); } catch(e){}
+          console.warn('Abgleich: ' + _neu + ' Beleg(e) fuer bereits abgeschlossene Tage '
+            + 'in das Archiv nachgetragen - nicht in die laufende Kasse.');
+        }
+        console.log('Abgleich: ' + _spaet.length + ' Beleg(e) abgeschlossener Tage bleiben aus der Kasse heraus');
+      }
+      mergedArr = _lebend;
+    }
+  } catch(e) { console.warn('Abschluss-Riegel im Abgleich:', e); }
 
   // nur schreiben wenn wirklich anders (verhindert Render-Schleife)
   if (JSON.stringify(mergedArr) === JSON.stringify(local)) return false;
