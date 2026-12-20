@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v584</title>
+<title>eatDeSi POS v586</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8034,6 +8034,34 @@ window.belksTagDe = belksTagDe;
 /* v582: Der Abgleich liegt in einem anderen Script-Block und braucht
    den Geschaeftstag. Ohne das hier kennt er ihn dort nicht. */
 window.belksTagKey = belksTagKey;
+
+/* ═══ v585: DIE ABSTIMMZEILE ZUR TSE ═══
+   FISPAY zeigt unter "Umsatz" keine Umsatzzahl, sondern eine
+   BELEGSUMME: alles, was ueber die TSE gelaufen ist. Die Kasse zeigt
+   Umsatz. Beide sind richtig und stehen trotzdem nie auf derselben
+   Zahl - am 20.12. 235,35 hier gegen 254,25 dort.
+
+   Der Unterschied ist kein Fehler, sondern Rechenweg:
+   - Trinkgeld ist kein Umsatz (durchlaufender Posten, § 3 Nr. 51
+     EStG), laeuft aber ueber die TSE und steht in FISPAYs Summe.
+   - Ein verkaufter Gutschein ist ebenfalls kein Umsatz (Mehrzweck -
+     versteuert wird beim Einloesen), geht aber auch ueber die TSE.
+   - Stornos und Erstattungen heben sich in FISPAY gegenseitig auf
+     (+65,00 und -65,00) und sind hier gar nicht erst im Umsatz.
+
+   Statt das jeden Abend im Kopf zu rechnen, steht die Summe jetzt auf
+   dem Z-Bon und auf dem Bildschirm. Eine Rechnung fuer beide, damit
+   Papier und Anzeige nicht auseinanderlaufen koennen. */
+window.belksTseAbstimmung = function(umsatz, trinkgeld, gutscheinVerkauf){
+  var z = function(x){ var n = Number(x); return isFinite(n) ? n : 0; };
+  var u = z(umsatz), t = z(trinkgeld), g = z(gutscheinVerkauf);
+  var r2 = function(x){ return Math.round(x * 100) / 100; };
+  return { umsatz: r2(u), trinkgeld: r2(t), gutschein: r2(g),
+           belegsumme: r2(u + t + g),
+           /* Nur zeigen, wenn es ueberhaupt etwas zu erklaeren gibt -
+              sonst ist es eine Zeile, die dasselbe zweimal sagt. */
+           noetig: (r2(t) !== 0 || r2(g) !== 0) };
+};
 
 /* ═══ v582: WELCHE GESCHÄFTSTAGE SIND ABGESCHLOSSEN ═══
    Der Tagesabschluss leerte die Kasse nur oertlich. Der Cloud-Abgleich
@@ -17921,22 +17949,89 @@ function KassenbuchView({ completedOrders, expenses, printerSettings, onReset })
   /* v327: was tatsaechlich hereinkam, inklusive der verkauften Gutscheine. */
   const netto = rev + gutVerk - exp;
 
+  /* ═══ v586: DER BON MUSS DEM TAG FOLGEN, DEN ER NENNT ═══
+     buildBonHtml nahm das Argument "typ" entgegen und benutzte es nur
+     fuer die Ueberschrift. Gerechnet wurde IMMER mit dem gerade
+     gewaehlten Zeitraum. Der "Bon"-Knopf am Archiv-Eintrag vom
+     20.12. druckte deshalb die Zahlen des laufenden Tages - am
+     Abend des Abschlusses also 0,00 EUR unter der Ueberschrift
+     "20.12.2026". Ein Beleg mit falschen Zahlen ist schlimmer als
+     gar keiner.
+
+     Ab hier bestimmt EINE Stelle die Zahlen, und zwar aus dem Tag,
+     der gedruckt werden soll. */
+  const zahlenFuer = (typ) => {
+    var t = String(typ || "");
+    if (t.indexOf("archiv_") === 0) {
+      var datum = t.slice(7);
+      var eintraege = (archive || []).filter(function(e){ return e && e.date === datum; });
+      if (!eintraege.length) return null;
+      /* Sollte nach dem Falten nur einer sein - zur Sicherheit alle. */
+      var best = [], ausg = [];
+      eintraege.forEach(function(e){
+        (e.orders || []).forEach(function(o){ if (o) best.push(o); });
+        (e.expenses || []).forEach(function(a){ if (a) ausg.push(a); });
+      });
+      return { alle: best, ausgaben: ausg, titel: "Z-Bon \u2014 Tagesabschluss",
+               zeitraum: datum, ausArchiv: true };
+    }
+    return { alle: filteredAll, ausgaben: filtExp,
+             titel: t === "tag" ? "Z-Bon \u2014 Tagesabschluss"
+                  : t === "woche" ? "Wochenabschluss" : "Monatsabschluss",
+             zeitraum: periodLabel, ausArchiv: false };
+  };
+
+  /* Dieselben Helfer wie oben - damit ein Archiv-Bon und der Bon des
+     laufenden Tages nach derselben Regel rechnen. */
+  const kennzahlen = (q) => {
+    var alle = (q && q.alle) || [], ausg = (q && q.ausgaben) || [];
+    var umsatz  = belksUmsatzBuchungen(alle);
+    var gutList = belksGutscheinBuchungen(alle);
+    var k = {
+      anzahl: umsatz.length,
+      rev:     umsatz.reduce(function(s,o){ return s + (o.total||0); }, 0),
+      tg:      umsatz.reduce(function(s,o){ return s + (o.trinkgeld||0); }, 0),
+      rabatt:  umsatz.reduce(function(s,o){ return s + (o.rabatt||0); }, 0),
+      gutVerk: belksSummeGutschein(alle),
+      gutEin:  belksSummeGutscheinEingeloest(umsatz),
+      bar:     belksSummeBar(umsatz) + belksSummeBar(gutList),
+      karte:   belksSummeKarte(umsatz) + belksSummeKarte(gutList),
+      tax7:    umsatz.reduce(function(s,o){ return s + calcTax7(o.items||[]); }, 0),
+      tax19:   umsatz.reduce(function(s,o){ return s + calcTax19(o.items||[]); }, 0),
+      exp:     ausg.reduce(function(s,e){ return s + (e.amount||0); }, 0),
+      stornos: alle.filter(function(o){ return o && o.storniert; })
+    };
+    k.stornoSum = k.stornos.filter(function(o){ return !o.stornoVorZahlung; })
+                           .reduce(function(s,o){ return s + (o.total||0); }, 0);
+    k.netto = k.rev + k.gutVerk - k.exp;
+    return k;
+  };
+
   const buildBonHtml = (typ) => {
     const firma = printerSettings?.firmaName || "eatDeSi";
     const addr = printerSettings?.address || "";
+    const _q = zahlenFuer(typ);
+    if (!_q) return null;
+    const k = kennzahlen(_q);
+    const _ab = window.belksTseAbstimmung
+              ? window.belksTseAbstimmung(k.rev, k.tg, k.gutVerk) : null;
     const rows = [
-      ["\uD83D\uDCE6 Bestellungen", filtered.length],
-      ["\uD83D\uDCB0 Umsatz Brutto", fmt(rev)],
-      gutVerk > 0 ? ["\uD83C\uDF9F\uFE0F Gutschein-Verkauf", fmt(gutVerk)] : null,
-      gutVerk > 0 ? ["   (kein Umsatz, Mehrzweck)", ""] : null,
-      gutEin > 0 ? ["\uD83C\uDF9F\uFE0F Mit Gutschein bezahlt", fmt(gutEin)] : null,
-      ["\uD83D\uDCB5 Bar", fmt(bar)],
-      ["\uD83D\uDCB3 Karte", fmt(karte)],
-      tg > 0 ? ["\uD83C\uDF1F Trinkgeld", fmt(tg)] : null,
-      rabattTotal > 0 ? ["\uD83C\uDF9F\uFE0F Rabatte", "-"+fmt(rabattTotal)] : null,
-      ["\uD83C\uDFDB MwSt 7%", fmt(tax7)],
-      ["\uD83C\uDFDB MwSt 19%", fmt(tax19)],
-      ["\uD83D\uDCB8 Ausgaben", "-"+fmt(exp)],
+      ["\uD83D\uDCE6 Bestellungen", k.anzahl],
+      ["\uD83D\uDCB0 Umsatz Brutto", fmt(k.rev)],
+      k.gutVerk > 0 ? ["\uD83C\uDF9F\uFE0F Gutschein-Verkauf", fmt(k.gutVerk)] : null,
+      k.gutVerk > 0 ? ["   (kein Umsatz, Mehrzweck)", ""] : null,
+      k.gutEin > 0 ? ["\uD83C\uDF9F\uFE0F Mit Gutschein bezahlt", fmt(k.gutEin)] : null,
+      ["\uD83D\uDCB5 Bar", fmt(k.bar)],
+      ["\uD83D\uDCB3 Karte", fmt(k.karte)],
+      k.tg > 0 ? ["\uD83C\uDF1F Trinkgeld", fmt(k.tg)] : null,
+      k.rabatt > 0 ? ["\uD83C\uDF9F\uFE0F Rabatte", "-"+fmt(k.rabatt)] : null,
+      ["\uD83C\uDFDB MwSt 7%", fmt(k.tax7)],
+      ["\uD83C\uDFDB MwSt 19%", fmt(k.tax19)],
+      ["\uD83D\uDCB8 Ausgaben", "-"+fmt(k.exp)],
+      /* v585/v586: auch hier, damit Papier, Bildschirm und Archiv-Bon
+         dieselbe Abstimmzahl tragen. */
+      (_ab && _ab.noetig) ? ["\u2501\u2501 Abstimmung TSE / FISPAY", ""] : null,
+      (_ab && _ab.noetig) ? ["\uD83E\uDDFE Belegsumme (= FISPAY)", fmt(_ab.belegsumme)] : null,
     ].filter(Boolean);
     return `<html><head><style>
       *{margin:0;padding:0;box-sizing:border-box}
@@ -17952,13 +18047,14 @@ function KassenbuchView({ completedOrders, expenses, printerSettings, onReset })
       <div class="h">${firma}</div>
       <div class="s">${addr}</div>
       <div class="ln"></div>
-      <div class="h" style="font-size:13px">${typ === "tag" ? "Z-Bon — Tagesabschluss" : typ === "woche" ? "Wochenabschluss" : "Monatsabschluss"}</div>
-      <div class="s">${periodLabel}</div>
+      <div class="h" style="font-size:13px">${_q.titel}</div>
+      <div class="s">${_q.zeitraum}</div>
+      ${_q.ausArchiv ? '<div class="s">aus dem Abschluss-Archiv</div>' : ''}
       <div class="s">Gedruckt: ${new Date().toLocaleString("de-DE")}</div>
       <div class="ln"></div>
       ${rows.map(([l,v])=>`<div class="row ${l.includes("Umsatz")?"bold":""}"><span>${l}</span><span>${v}</span></div>`).join("")}
       <div class="ln"></div>
-      <div class="tot"><span>💰 Einnahmen − Ausgaben</span><span>${fmt(netto)}</span></div>
+      <div class="tot"><span>💰 Einnahmen − Ausgaben</span><span>${fmt(k.netto)}</span></div>
       <div class="ln"></div>
       ${printerSettings?.firmaStNr ? `<div class="s">StNr: ${printerSettings.firmaStNr}</div>` : ""}
       ${printerSettings?.firmaUst ? `<div class="s">USt-IdNr: ${printerSettings.firmaUst}</div>` : ""}
@@ -17967,8 +18063,226 @@ function KassenbuchView({ completedOrders, expenses, printerSettings, onReset })
     </body></html>`;
   };
 
+  /* ═══ v586: ALLE BELEGE EINES ZEITRAUMS ALS A4 ═══
+     Fuer den Steuerberater und fuer eine Kassennachschau: jeder
+     einzelne Beleg auf einer eigenen A4-Seite, mit Positionen,
+     Steueraufteilung, Zahlart und den TSE-Angaben nach § 6
+     KassenSichV. Bisher gab es nur den BERICHT als A4 - also die
+     Auswertung, nicht die Belege selbst.
+
+     Echte PDF-Dateien kann die App nicht aus sich heraus schreiben,
+     und eine Bibliothek dafuer vom Netz nachzuladen hiesse, dass der
+     Knopf im Funkloch nicht geht. Also wird ein A4-Dokument mit
+     Seitenumbruechen gebaut: im Browser oeffnet sich der Druckdialog,
+     wo "Als PDF speichern" eingebaut ist; in der App wird die Datei
+     im Ordner "Dokumente" abgelegt und laesst sich dort oeffnen und
+     als PDF drucken. */
+  const belegeA4Html = (typ) => {
+    const _q = zahlenFuer(typ);
+    if (!_q) return null;
+    const esc = (x) => window.belksEscapeHtml(String(x == null ? "" : x));
+    const ps = printerSettings || {};
+    const firma  = ps.firmaName || ps.name || "eatDeSi";
+    const strasse = ps.firmaStrasse || ps.street || ps.address || "";
+    const ort     = [ps.firmaPlz || ps.plz, ps.firmaOrt || ps.city].filter(Boolean).join(" ");
+    /* Stornierte Belege gehoeren dazu - gerade sie will die Pruefung
+       sehen. Sie werden nur als solche gekennzeichnet. */
+    const belege = (_q.alle || []).slice().sort(function(a,b){
+      return new Date(a && a.time) - new Date(b && b.time); });
+    if (!belege.length) return null;
+
+    const seite = (o, nr) => {
+      const t7  = calcTax7(o.items || []);
+      const t19 = calcTax19(o.items || []);
+      const tse = o.tse || null;
+      const _ausfall = !!(tse && tse.tseAusfall);
+      const wo = o.isTakeaway ? (o.orderType || "Au\u00DFer Haus")
+               : (o.tableId ? ("Tisch " + o.tableId) : (o.label || "\u2014"));
+      return `<section class="blatt">
+        <header>
+          <div class="fn">${esc(firma)}</div>
+          <div class="fa">${esc(strasse)}${ort ? " \u00b7 " + esc(ort) : ""}</div>
+          ${ps.firmaStNr ? `<div class="fa">StNr: ${esc(ps.firmaStNr)}</div>` : ""}
+          ${ps.firmaUst ? `<div class="fa">USt-IdNr: ${esc(ps.firmaUst)}</div>` : ""}
+        </header>
+        <h1>Beleg ${esc(o.bonNr || "?")}${o.storniert ? ' <span class="storno">STORNIERT</span>' : ""}</h1>
+        <table class="kopf">
+          <tr><td>Datum</td><td>${esc(new Date(o.time).toLocaleString("de-DE"))}</td></tr>
+          <tr><td>Vorgang</td><td>${esc(wo)}</td></tr>
+          <tr><td>Zahlart</td><td>${esc(o.payMethod || "\u2014")}</td></tr>
+        </table>
+        <table class="pos">
+          <thead><tr><th>Menge</th><th>Artikel</th><th class="r">Betrag</th></tr></thead>
+          <tbody>
+          ${(o.items || []).map(function(i){
+            return `<tr><td>${esc(i.qty || 1)}\u00d7</td><td>${esc((i.nr ? i.nr + ". " : "") + (i.name || ""))}`
+              + (i.note ? `<div class="note">${esc(i.note)}</div>` : "")
+              + `</td><td class="r">${esc(fmt((i.finalPrice || 0) * (i.qty || 1)))}</td></tr>`;
+          }).join("")}
+          </tbody>
+        </table>
+        <table class="summe">
+          ${o.rabatt > 0 ? `<tr><td>Rabatt</td><td class="r">-${esc(fmt(o.rabatt))}</td></tr>` : ""}
+          ${o.lieferFee > 0 ? `<tr><td>Liefergeb\u00fchr</td><td class="r">${esc(fmt(o.lieferFee))}</td></tr>` : ""}
+          ${t7 > 0 ? `<tr><td>${esc(window.belksMwstText(7))}</td><td class="r">${esc(fmt(t7))}</td></tr>` : ""}
+          ${t19 > 0 ? `<tr><td>${esc(window.belksMwstText(19))}</td><td class="r">${esc(fmt(t19))}</td></tr>` : ""}
+          ${o.gutscheinBetrag > 0 ? `<tr><td>Mit Gutschein bezahlt</td><td class="r">${esc(fmt(o.gutscheinBetrag))}</td></tr>` : ""}
+          <tr class="gesamt"><td>Gesamt</td><td class="r">${esc(fmt(o.total || 0))}</td></tr>
+          ${o.trinkgeld > 0 ? `<tr><td>Trinkgeld (kein Umsatz)</td><td class="r">${esc(fmt(o.trinkgeld))}</td></tr>` : ""}
+        </table>
+        ${tse ? `<div class="tse">
+          ${_ausfall
+            ? `<div class="warn">KEINE TSE-SIGNATUR \u2014 TSE-AUSFALL</div>
+               <div>Vermerk nach \u00a7 146a AO \u00b7 interne Nr: ${esc(tse.txNumber)}</div>`
+            : `<div class="tt">TSE-Signatur (${tse.mode === "fispay" ? "FISPAY" : "\u00f6rtlich"})</div>
+               <div>TA-Nr: ${esc(tse.txNumber)} \u00b7 Sig-Z\u00e4hler: ${esc(tse.sigCounter)}</div>
+               <div>Serien-Nr: ${esc(tse.serial)}</div>
+               ${tse.clientId ? `<div>Kassen-Nr: ${esc(tse.clientId)}</div>` : ""}
+               ${tse.timeStart ? `<div>Beginn: ${esc(belksTseZeitText(tse.timeStart))}</div>` : ""}
+               <div>Ende: ${esc(belksTseZeitText(tse.timeEnd || tse.timeStart || ""))}</div>
+               ${tse.algorithm ? `<div>Verfahren: ${esc(tse.algorithm)}${tse.zeitformat ? " \u00b7 " + esc(tse.zeitformat) : ""}</div>` : ""}
+               <div class="sig">Sig: ${esc(tse.signature || "")}</div>`}
+        </div>` : `<div class="tse"><div class="warn">Keine TSE-Angaben zu diesem Beleg</div></div>`}
+        <footer>Blatt ${nr} von ${belege.length} \u00b7 ${esc(_q.zeitraum)} \u00b7 erstellt ${esc(new Date().toLocaleString("de-DE"))}</footer>
+      </section>`;
+    };
+
+    return `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
+      <title>Belege ${esc(_q.zeitraum)} \u2014 ${esc(firma)}</title>
+      <style>
+        @page { size: A4; margin: 16mm 14mm; }
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:11pt;color:#111;line-height:1.45}
+        .blatt{page-break-after:always;break-after:page;min-height:250mm;padding-bottom:12mm;position:relative}
+        .blatt:last-child{page-break-after:auto;break-after:auto}
+        header{border-bottom:2px solid #111;padding-bottom:6px;margin-bottom:14px}
+        .fn{font-weight:800;font-size:14pt}
+        .fa{font-size:9pt;color:#555}
+        h1{font-size:15pt;margin:0 0 12px}
+        .storno{font-size:9pt;background:#c62828;color:#fff;padding:2px 7px;border-radius:3px;vertical-align:middle}
+        table{width:100%;border-collapse:collapse}
+        .kopf{margin-bottom:14px}
+        .kopf td{padding:3px 0;font-size:10pt}
+        .kopf td:first-child{width:32mm;color:#555}
+        .pos{margin-bottom:10px}
+        .pos th{text-align:left;font-size:9pt;color:#555;border-bottom:1px solid #999;padding:4px 0;font-weight:600}
+        .pos td{padding:4px 0;border-bottom:1px solid #eee;vertical-align:top}
+        .pos td:first-child{width:18mm;white-space:nowrap}
+        .note{font-size:9pt;color:#666}
+        .r{text-align:right;white-space:nowrap}
+        .summe{margin-top:6px}
+        .summe td{padding:3px 0;font-size:10pt}
+        .gesamt td{font-weight:800;font-size:12pt;border-top:2px solid #111;padding-top:6px}
+        .tse{margin-top:16px;border:1px solid #bbb;border-radius:4px;padding:8px 10px;font-size:8.5pt;line-height:1.5;color:#333}
+        .tt{font-weight:700}
+        .warn{font-weight:700;color:#c62828}
+        .sig{word-break:break-all;font-family:monospace;font-size:7.5pt}
+        footer{position:absolute;bottom:0;left:0;right:0;font-size:8pt;color:#777;border-top:1px solid #ddd;padding-top:4px}
+      </style></head><body>
+      ${belege.map(function(o,i){ return seite(o, i+1); }).join("")}
+      </body></html>`;
+  };
+
+  /* Im Browser direkt in den Druckdialog ("Als PDF speichern"), in der
+     App als Datei in den Ordner "Dokumente". */
+  const belegeA4Laden = (typ) => {
+    var html, _q;
+    try { _q = zahlenFuer(typ); html = belegeA4Html(typ); }
+    catch (e) { console.warn("A4-Belege:", e); html = null; }
+    if (!html) {
+      alert("\u26A0\uFE0F F\u00FCr diesen Zeitraum gibt es keine Belege.");
+      return;
+    }
+    var anzahl = ((_q && _q.alle) || []).length;
+    var inApp = false;
+    try { inApp = (typeof belksDateiWeg === "function") && belksDateiWeg() === "plugin"; } catch(e){}
+    if (inApp) {
+      var name = "belks_belege_" + String((_q && _q.zeitraum) || "")
+                   .replace(/[^0-9A-Za-z\u00e4\u00f6\u00fc\u00c4\u00d6\u00dc.-]+/g, "_") + ".html";
+      try {
+        belksDateiSpeichern(name, html, function(grund){
+          if (grund != null) alert("\u26A0\uFE0F " + grund);
+        });
+        alert("\u2705 " + anzahl + " Beleg(e) abgelegt:\n" + name
+            + "\n\nIm Ordner \"Dokumente\". Dort \u00f6ffnen und \u00fcber "
+            + "\"Drucken \u2192 Als PDF speichern\" in eine PDF umwandeln.");
+      } catch (e) {
+        alert("\u26A0\uFE0F Datei konnte nicht abgelegt werden: " + ((e && e.message) || e));
+      }
+      return;
+    }
+    printHtml(html);
+  };
+
+  /* ═══ v586: DER Z-BON GEHT AUF DEN ECHTEN DRUCKER ═══
+     Hier stand nur printHtml() - der Druckdialog des Browsers. Den
+     gibt es in der Android-App (WebView) gar nicht: "Z-Bon drucken"
+     und der "Bon"-Knopf am Archiv-Eintrag taten dort schlicht nichts.
+     Alle anderen Bons (Tisch, Kueche, Bar) laufen laengst ueber
+     printBon und damit ueber den in den Einstellungen gewaehlten Weg -
+     Bluetooth 80 mm, WLAN mit IP, RawBT. Nur diese beiden nicht.
+
+     printBon kennt alle Wege und faellt von sich aus auf den
+     Browser-Druck zurueck, wenn keiner eingestellt ist. Also geht der
+     Z-Bon jetzt denselben Weg wie jeder andere Beleg. */
   const printBonFor = (typ) => {
-    printHtml(buildBonHtml(typ));
+    const _q = zahlenFuer(typ);
+    if (!_q) {
+      alert("\u26A0\uFE0F F\u00FCr diesen Tag liegen keine Zahlen vor.");
+      return;
+    }
+    const k = kennzahlen(_q);
+    try {
+      let L = "";
+      const zeile = (l, v) => { L += '<div class="row"><span>' + l + '</span><span>' + v + '</span></div>'; };
+      L += '<div class="center bold">' + _q.titel + '</div>';
+      L += '<div class="center">' + _q.zeitraum + '</div>';
+      if (_q.ausArchiv) L += '<div class="center">aus dem Abschluss-Archiv</div>';
+      L += '<div class="line"></div>';
+      zeile("Bestellungen", String(k.anzahl));
+      zeile("Umsatz Brutto", fmt(k.rev));
+      if (k.tax7 > 0)  zeile(window.belksMwstText(7), fmt(k.tax7));
+      if (k.tax19 > 0) zeile(window.belksMwstText(19), fmt(k.tax19));
+      L += '<div class="line"></div>';
+      zeile("Bar", fmt(k.bar));
+      zeile("Karte", fmt(k.karte));
+      if (k.tg > 0)      zeile("Trinkgeld", fmt(k.tg));
+      if (k.rabatt > 0)  zeile("Rabatte", "-" + fmt(k.rabatt));
+      if (k.gutVerk > 0) zeile("Gutschein-Verkauf", fmt(k.gutVerk));
+      if (k.gutEin > 0)  zeile("Mit Gutschein bez.", fmt(k.gutEin));
+      if (k.exp > 0)     zeile("Ausgaben", "-" + fmt(k.exp));
+      if (k.stornos.length > 0) {
+        L += '<div class="line"></div>';
+        L += '<div class="center bold">STORNIERTE BELEGE</div>';
+        k.stornos.forEach(function(o){
+          zeile((o.bonNr || "?") + " " + fmtT(new Date(o.time)), fmt(o.total || 0));
+        });
+        zeile("Summe Storno (" + k.stornos.length + ")", fmt(k.stornoSum));
+      }
+      L += '<div class="line"></div>';
+      L += '<div class="row bold"><span>Einnahmen \u2212 Ausgaben</span><span>' + fmt(k.netto) + '</span></div>';
+      /* v585: dieselbe Abstimmung wie im Tagesabschluss-Bon. */
+      try {
+        var _ab = window.belksTseAbstimmung
+                ? window.belksTseAbstimmung(k.rev, k.tg, k.gutVerk) : null;
+        if (_ab && _ab.noetig) {
+          L += '<div class="line"></div>';
+          L += '<div class="center bold">ABSTIMMUNG TSE / FISPAY</div>';
+          zeile("Umsatz Brutto", fmt(_ab.umsatz));
+          if (_ab.trinkgeld !== 0) zeile("+ Trinkgeld", fmt(_ab.trinkgeld));
+          if (_ab.gutschein !== 0) zeile("+ Gutschein-Verkauf", fmt(_ab.gutschein));
+          L += '<div class="row bold"><span>= Belegsumme</span><span>' + fmt(_ab.belegsumme) + '</span></div>';
+          L += '<div class="row"><span style="font-size:10px">Diese Summe zeigt FISPAY</span><span></span></div>';
+        }
+      } catch (e) { console.warn("Abstimmzeile:", e); }
+      printBon("TAGESABSCHLUSS", L, _q.zeitraum, "-", new Date(), null, printerSettings, null, 'kunde');
+    } catch (e) {
+      console.warn("Z-Bon:", e);
+      /* Wenigstens der Browser-Weg, damit der Beleg nicht ganz ausfaellt. */
+      try { var h = buildBonHtml(typ); if (h) printHtml(h); } catch (e2) {
+        alert("\u26A0\uFE0F Z-Bon konnte nicht gedruckt werden: " + ((e && e.message) || e));
+      }
+    }
   };
 
   // Auto-close check display
@@ -17988,6 +18302,15 @@ function KassenbuchView({ completedOrders, expenses, printerSettings, onReset })
     ["\uD83C\uDFDB MwSt 19%", fmt(tax19)],
     ["\uD83D\uDCB8 Ausgaben", "-"+fmt(exp)],
   ].filter(Boolean);
+
+  /* v585: Was FISPAY als "Umsatz" zeigt, ist die Belegsumme. Hier steht
+     sie daneben, damit der Abgleich am Abend ohne Kopfrechnen aufgeht. */
+  const _abst = window.belksTseAbstimmung
+              ? window.belksTseAbstimmung(rev, tg, gutVerk) : null;
+  if (_abst && _abst.noetig) {
+    rows.push(["\u2501\u2501 Abstimmung TSE / FISPAY", ""]);
+    rows.push(["\uD83E\uDDFE Belegsumme (= FISPAY)", fmt(_abst.belegsumme)]);
+  }
 
   const btnS = (active) => ({ padding:"9px 0", borderRadius:10, border:`2px solid ${active?C.green:"#ddd"}`, background:active?C.green:"#fff", color:active?"#fff":"#555", cursor:"pointer", fontFamily:"inherit", fontWeight:700, fontSize:12, flex:1 });
 
@@ -18061,6 +18384,18 @@ function KassenbuchView({ completedOrders, expenses, printerSettings, onReset })
       }, offeneTage.length === 0 ? "\uD83D\uDD04 Tag abschlie\u00dfen"
        : offeneTage.length === 1 ? "\uD83D\uDD04 Vortag abschlie\u00dfen"
        : "\uD83D\uDD04 " + offeneTage.length + " alte Tage abschlie\u00dfen")
+    ),
+
+    /* ═══ v586: ALLE BELEGE ALS A4 ═══
+       Eigene Zeile, nicht neben den Abschluss gequetscht: er wird
+       einmal im Monat gebraucht, der Abschluss jeden Abend. */
+    React.createElement("div", { style:{ display:"flex", gap:8, marginBottom:10 } },
+      React.createElement("button", {
+        onClick: function(){ belegeA4Laden(period); },
+        style:{ flex:1, padding:11, borderRadius:10, border:"2px solid #ddd",
+                background:"#fff", color:"#333", cursor:"pointer",
+                fontFamily:"inherit", fontWeight:700, fontSize:13 }
+      }, "\uD83D\uDCC4 Alle Belege als A4 (" + filteredAll.length + ")")
     ),
 
     // -- Stand des Tagesabschlusses (v578) --
@@ -22961,6 +23296,21 @@ function DayEndView({
       }
       L += '<div class="line"></div>';
       L += '<div class="row bold"><span>Einnahmen \u2212 Ausgaben</span><span>' + fmt(rev - exp) + '</span></div>';
+      /* v585: Dieselbe Rechnung wie auf dem Bildschirm - eine Quelle,
+         damit Papier und Anzeige nie auseinanderlaufen. */
+      try {
+        var _ab = window.belksTseAbstimmung
+                ? window.belksTseAbstimmung(rev, trinkgeldTotal, gutVerk) : null;
+        if (_ab && _ab.noetig) {
+          L += '<div class="line"></div>';
+          L += '<div class="center bold">ABSTIMMUNG TSE / FISPAY</div>';
+          zeile("Umsatz Brutto", fmt(_ab.umsatz));
+          if (_ab.trinkgeld !== 0) zeile("+ Trinkgeld", fmt(_ab.trinkgeld));
+          if (_ab.gutschein !== 0) zeile("+ Gutschein-Verkauf", fmt(_ab.gutschein));
+          L += '<div class="row bold"><span>= Belegsumme</span><span>' + fmt(_ab.belegsumme) + '</span></div>';
+          L += '<div class="row"><span style="font-size:10px">Diese Summe zeigt FISPAY</span><span></span></div>';
+        }
+      } catch (e) { console.warn("Abstimmzeile:", e); }
       printBon("TAGESABSCHLUSS", L, label, "-", new Date(), null, printerSettings, null, 'kunde');
     } catch (e) {
       console.warn("Bericht-Bondruck:", e);
@@ -32550,7 +32900,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v584"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v586"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
