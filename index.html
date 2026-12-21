@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v587</title>
+<title>eatDeSi POS v589</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -32970,7 +32970,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v587"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v589"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -36810,6 +36810,19 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                 };
                 _dg.push('Marken offen:  ' + _liste(_lm.ts));
                 _dg.push('Grabsteine:  ' + _liste(_lm.del));
+                /* v588: Wurden Marken aus der Zukunft gekappt, gehoert
+                   das hierher. Ohne diese Zeile sucht man den Fehler
+                   dort, wo er sich auswirkt, statt dort, wo er entsteht:
+                   bei der Uhr eines anderen Geraets. */
+                try {
+                  var _gk = Number(localStorage.getItem('eatdesi_marken_gekappt') || 0) || 0;
+                  if (_gk) {
+                    var _gz = localStorage.getItem('eatdesi_marken_gekappt_zeit') || '';
+                    _dg.push('\u26A0\uFE0F Marken aus der Zukunft gekappt: ' + _gk
+                      + (_gz ? ('  zuletzt ' + _uhr(new Date(_gz).getTime())) : '')
+                      + '  \u2014 Uhr eines Ger\u00e4ts pr\u00fcfen');
+                  }
+                } catch(e){}
                 /* v405: Die fiskalischen getrennt ausweisen. Wer eine Stoerung
                    sucht, muss sehen koennen, welcher Tisch noch geschuetzt
                    ist und welcher nicht mehr. */
@@ -36855,7 +36868,17 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                       : _v < 0 ? 'geht ' + (-_v) + ' s VOR' : 'genau')
                       + '  (wird ausgeglichen)');
                   } else {
-                    _dg.push('Uhr gegen Server: noch nicht gemessen');
+                    /* ═══ v589: OHNE MESSUNG IST JEDE MARKE UNSICHER ═══
+                       belksJetzt() ist Geraetezeit PLUS gemessener Versatz -
+                       und der Versatz ist 0, solange keine Serverantwort
+                       gekommen ist. Ein Geraet, dessen Uhr vorgeht, schreibt
+                       in diesen ersten Sekunden reine Geraetezeit in die
+                       Marken. Genau so entsteht eine Marke aus der Zukunft.
+                       Das ist die Luecke, die v421 offen liess: dort wurde
+                       von Geraetezeit auf belksJetzt() umgestellt - nur ist
+                       belksJetzt() ohne Messung dasselbe. */
+                    _dg.push('\u26A0\uFE0F Uhr gegen Server: NOCH NICHT GEMESSEN'
+                      + '  \u2014 Marken dieses Ger\u00e4ts sind bis dahin unsicher');
                   }
                   _dg.push('Letzter Tisch-Abgleich: '
                     + (window.__belksToSync ? _uhr(window.__belksToSync) : 'noch keiner'));
@@ -38285,7 +38308,7 @@ function GrabsteinCard(){
         LS.set('eatdesi_firma', Object.assign({}, f, neu));
       }catch(e2){}
     }
-    setMsg('\u2705 Gespeichert: Entw\u00fcrfe '+(w===''?'2 Minuten':(neu.grabsteinMin+' Minuten'))
+    setMsg('\u2705 Gespeichert: Entw\u00fcrfe '+(w===''?'10 Minuten':(neu.grabsteinMin+' Minuten'))
       +', Betrieb '+(wt===''?'14 Tage':(neu.grabsteinTage+' Tage'))
       +' \u2013 gilt nach dem n\u00e4chsten Neustart der App.');
     try{ if(window.runSync) window.runSync(); }catch(e){}
@@ -47171,7 +47194,24 @@ var TO_TOMB_MS = (function(){
     var m = parseFloat(String(f.grabsteinMin == null ? '' : f.grabsteinMin).replace(',', '.'));
     if (isFinite(m) && m >= 1) return m * 60 * 1000;
   } catch(e) {}
-  return 2 * 60 * 1000;      // Vorgabe: 2 Minuten
+  /* ═══ v588: VORGABE VON 2 AUF 60 MINUTEN ═══
+     Der Kommentar oben sagt es selbst voraus: "Passiert das, ist die
+     Zeit zu kurz - dann diesen Wert erhoehen, nichts anderes."
+     Am 21.12. ist es passiert. Zwei Minuten setzen voraus, dass jedes
+     Tablet alle zwei Minuten abgleicht - im Betrieb heisst das: kein
+     Funkloch in der Kueche, kein gesperrter Bildschirm, kein kurz
+     beendetes Android. Das haelt keine Gaststaette durch.
+     ABER: Eine Stunde war uebervorsichtig, und Abdullah hat zu Recht
+     nachgefragt. Diese kurze Marke trifft NUR leere Entwurfstische -
+     alles mit Bestellnummer, Bon, TSE-Signatur, Storno oder an die
+     Kueche gesendet bekommt seit v405 die lange Marke von 14 Tagen.
+     Ein zurueckkehrender Entwurf ist ein Schoenheitsfehler, kein
+     Geldproblem. Und laenger aufbewahren macht eine Marke ohnehin
+     nicht staerker: toMerge entscheidet ueber Math.max der
+     Zeitstempel, nicht ueber das blosse Vorhandensein.
+     Zehn Minuten decken einen eingefrorenen Bildschirm ab und stuetzen
+     das System nicht auf Grabsteine. Einstellbar ueber grabsteinMin. */
+  return 10 * 60 * 1000;     // Vorgabe: 10 Minuten
 })();
 
 /* ═══ v405: DIE LANGE MARKE ═══
@@ -47193,6 +47233,72 @@ var TO_TOMB_FISKAL_MS = (function(){
 
 /* v290: idel = Loeschmarken einzelner Artikelzeilen, nach Tisch geordnet:
    { "1": { "<Zeilen-Kennung>": Zeitpunkt } } */
+/* ═══ v588: EINE MARKE AUS DER ZUKUNFT GEWINNT FÜR IMMER ═══
+   Am 21.12. um 15:48 trug Tisch 2 eine Marke mit 16:01:01 - dreizehn
+   Minuten voraus. Eine solche Marke ist kein Schoenheitsfehler:
+
+   - toMetaPurge raeumt sie nie weg, denn sie ist immer juenger als
+     jede Grenze.
+   - In jedem Vergleich "wer ist neuer" gewinnt sie, heute und
+     naechste Woche noch.
+   - Ist es eine Offen-Marke, holt der Abgleich den Tisch immer wieder
+     zurueck. Ist es eine Loeschmarke, loescht er den laufenden Tisch
+     immer wieder weg.
+
+   Beides hat Abdullah an diesem Tag gesehen: Betriebstische
+   verschwanden, alte Tische kamen wieder.
+
+   Woher sie kommt: toMerge uebernimmt mit Math.max(lt, rt) den Stempel
+   der anderen Seite ungeprueft. Ein Geraet mit falsch gestellter Uhr
+   reicht - und die falsche Zeit wandert von da an von Geraet zu Geraet
+   weiter, auch wenn die Uhr laengst richtig geht.
+
+   Darum wird hier gekappt: beim Lesen und beim Zusammenfuehren. Eine
+   kleine Toleranz bleibt, denn die Uhren gehen immer ein paar Sekunden
+   auseinander; alles darueber ist keine Zeit, sondern ein Fehler. */
+var TO_ZUKUNFT_TOLERANZ = 90 * 1000;      /* 90 Sekunden */
+
+function belksMarkeKappen(ms){
+  var n = Number(ms);
+  if (!isFinite(n)) return n;
+  var jetzt;
+  try { jetzt = window.belksJetzt(); } catch(e){ jetzt = Date.now(); }
+  return (n > jetzt + TO_ZUKUNFT_TOLERANZ) ? jetzt : n;
+}
+
+/* Kappt alle Marken eines Meta-Satzes und sagt, wie viele es waren.
+   Die Zahl geht in die Diagnose - wer den Fehler sucht, soll sehen,
+   dass hier etwas eingegriffen hat. */
+function belksMetaKappen(m){
+  var jetzt;
+  try { jetzt = window.belksJetzt(); } catch(e){ jetzt = Date.now(); }
+  var grenze = jetzt + TO_ZUKUNFT_TOLERANZ, zahl = 0;
+  ['ts','del','delF'].forEach(function(feld){
+    var o = m[feld]; if (!o) return;
+    Object.keys(o).forEach(function(k){
+      if (Number(o[k]) > grenze) { o[k] = jetzt; zahl++; }
+    });
+  });
+  ['idel','idelF'].forEach(function(feld){
+    var o = m[feld]; if (!o) return;
+    Object.keys(o).forEach(function(k){
+      var t = o[k] || {};
+      Object.keys(t).forEach(function(i){
+        if (Number(t[i]) > grenze) { t[i] = jetzt; zahl++; }
+      });
+    });
+  });
+  if (zahl) {
+    try {
+      var n = Number(localStorage.getItem('eatdesi_marken_gekappt') || 0) || 0;
+      localStorage.setItem('eatdesi_marken_gekappt', String(n + zahl));
+      localStorage.setItem('eatdesi_marken_gekappt_zeit', new Date().toISOString());
+    } catch(e){}
+    console.warn('Tisch-Marken aus der Zukunft gekappt: ' + zahl);
+  }
+  return m;
+}
+
 function toMetaRead(){
   /* v290: idel MUSS mitgelesen und mitgeschrieben werden. Ohne das ginge
      jede Loeschmarke einer einzelnen Artikelzeile beim naechsten Schreiben
@@ -47201,7 +47307,10 @@ function toMetaRead(){
      Datenbestand von vor v405), wird mit leeren Objekten weitergearbeitet -
      dann gilt einfach nur die kurze Marke wie bisher. */
   try { var m = JSON.parse(localStorage.getItem(TO_META)||'{}');
-        return { ts:m.ts||{}, del:m.del||{}, idel:m.idel||{}, delF:m.delF||{}, idelF:m.idelF||{} }; }
+        /* v588: beim Lesen kappen - so kommt eine Zukunftsmarke gar
+           nicht erst in einen Vergleich. */
+        return belksMetaKappen({ ts:m.ts||{}, del:m.del||{}, idel:m.idel||{},
+                                 delF:m.delF||{}, idelF:m.idelF||{} }); }
   catch(e){ return { ts:{}, del:{}, idel:{}, delF:{}, idelF:{} }; }
 }
 function toMetaWrite(m){
@@ -47210,6 +47319,9 @@ function toMetaWrite(m){
 }
 // Alte Loeschmarken wegraeumen, damit die Liste nicht ewig waechst
 function toMetaPurge(m){
+  /* v588: erst kappen, dann aufraeumen. Eine Marke aus der Zukunft
+     ueberlebt sonst jede Grenze - sie ist ja immer "zu jung". */
+  m = belksMetaKappen(m || {});
   /* v421: Serverzeit, damit die Frist auf allen Geraeten gleich laeuft. */
   var grenze = window.belksJetzt() - TO_TOMB_MS;
   /* v405: zweite, viel spaetere Grenze fuer alles mit Nummer oder TSE. */
@@ -47604,7 +47716,10 @@ function toMerge(local, lmeta, remote, rmeta){
     /* Die uebrigen Angaben des Tisches (Zeit, Gast, Notiz) vom neueren Stand. */
     var rahmen = (best===lt && lTisch) ? lTisch : (rTisch || lTisch);
     out[k] = Object.assign({}, rahmen, { items: zeilen });
-    meta.ts[k] = Math.max(lt, rt);
+    /* v588: Der Stempel der anderen Seite wurde hier ungeprueft
+       uebernommen - so wanderte eine falsche Uhrzeit von Geraet zu
+       Geraet weiter. */
+    meta.ts[k] = belksMarkeKappen(Math.max(lt, rt));
     /* Loeschmarken der Zeilen mitfuehren, damit sie nicht ueber ein drittes
        Geraet zurueckkommen. */
     if (Object.keys(tot).length) {
