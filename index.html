@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v586</title>
+<title>eatDeSi POS v587</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -10174,6 +10174,32 @@ window.belksFispayBeleg = async function(bestellung, o){
     hinweise: um.hinweise
   };
   window.belksLetzterBeleg = ergebnis;
+  /* ═══ v587: HIER WIRD MITGESCHRIEBEN, NICHT IM BEZAHLWEG ═══
+     appendLog stand nur am Ende von signOrder. Sechs Stellen rufen
+     diese Funktion - der Bezahlweg, die Nachsignatur-Schlange, die
+     Webshop-Schlange, die Erstattung und die Diagnose. Fuenf davon
+     kamen an der Mitschrift vorbei.
+
+     Das faellt im Betrieb nicht auf, weil die Belege bei FISPAY
+     stehen. Es faellt bei der Pruefung auf: die oertliche Mitschrift
+     ist die Grundlage des Fiskalexports, und sie war lueckenhaft -
+     auf einem Geraet standen 0 Belege, obwohl signiert worden war.
+     Derselbe Gedanke wie beim Standort-Riegel in v577: an die Tuer,
+     wo jeder durch muss, nicht an einen der Gaenge davor. */
+  try {
+    if (window.belksTseMitschreiben) {
+      window.belksTseMitschreiben({
+        bonNr:     bestellung && bestellung.bonNr,
+        total:     bestellung && bestellung.total,
+        payMethod: bestellung && bestellung.payMethod,
+        tableId:   (bestellung && bestellung.tableId) || null,
+        standort:  (typeof LOCATION_ID !== "undefined") ? LOCATION_ID : null,
+        anlass:    (o && o.anlass) || "beleg",
+        time:      new Date().toISOString(),
+        tse:       ergebnis
+      });
+    }
+  } catch (e) { console.warn("TSE-Mitschrift:", e); }
   return ergebnis;
 };
 
@@ -14084,12 +14110,56 @@ var TSE = (function () {
   }
 
   // ---- Protokoll (alle Transaktionen für DSFinV-K Export) ----
-  function appendLog(entry) {
+  /* ═══ v587: EINE MITSCHRIFT, VON ÜBERALL ERREICHBAR ═══
+     appendLog lag in diesem Modul und war nur von signOrder aus zu
+     erreichen. Die fuenf anderen Signierwege liegen ausserhalb und
+     kamen deshalb nicht heran. Jetzt steht die Mitschrift global.
+
+     Sie nimmt denselben Beleg nicht zweimal: Transaktionsnummer und
+     Seriennummer zusammen machen ihn eindeutig. Dadurch ist es
+     gleich, ob ein Weg einmal oder zweimal schreibt - und ein
+     kuenftiger siebter Weg schreibt einfach mit, ohne dass hier
+     etwas nachgezogen werden muss. */
+  var BELKS_LOG_MAX = 20000;
+  window.belksTseMitschreiben = function(entry) {
+    if (!entry) return false;
     var arr = [];
-    try { arr = JSON.parse(localStorage.getItem(LOG_KEY)) || []; } catch (e) {}
+    try { arr = JSON.parse(localStorage.getItem(LOG_KEY)) || []; } catch (e) { arr = []; }
+    if (!Array.isArray(arr)) arr = [];
+    var t = entry.tse || {};
+    /* Ein Ausfallvermerk hat keine Signatur, aber eine interne
+       Nummer - auch er gehoert in die Mitschrift, gerade er. */
+    var kenn = (t.txNumber != null && t.serial)
+             ? ("T" + t.txNumber + "@" + t.serial)
+             : (t.txNumber != null ? ("T" + t.txNumber + "@-") : null);
+    if (kenn) {
+      for (var i = arr.length - 1; i >= 0; i--) {
+        var a = arr[i] && arr[i].tse;
+        if (!a) continue;
+        var k2 = (a.txNumber != null && a.serial)
+               ? ("T" + a.txNumber + "@" + a.serial)
+               : (a.txNumber != null ? ("T" + a.txNumber + "@-") : null);
+        if (k2 === kenn) return false;    /* steht schon drin */
+      }
+    }
     arr.push(entry);
-    try { localStorage.setItem(LOG_KEY, JSON.stringify(arr)); } catch (e) {}
-  }
+    /* Nicht unbegrenzt wachsen lassen - sonst sprengt die Mitschrift
+       irgendwann den Speicher des Browsers und reisst beim Schreiben
+       andere Daten mit. Die aeltesten gehen zuerst; bei FISPAY
+       stehen sie ohnehin vollstaendig. */
+    if (arr.length > BELKS_LOG_MAX) arr = arr.slice(-BELKS_LOG_MAX);
+    try { localStorage.setItem(LOG_KEY, JSON.stringify(arr)); }
+    catch (e) {
+      /* Speicher voll: lieber die Haelfte behalten als gar nichts. */
+      try {
+        arr = arr.slice(-Math.floor(BELKS_LOG_MAX / 2));
+        localStorage.setItem(LOG_KEY, JSON.stringify(arr));
+        console.warn("TSE-Mitschrift gekuerzt - Speicher war voll");
+      } catch (e2) { console.warn("TSE-Mitschrift nicht geschrieben:", e2); return false; }
+    }
+    return true;
+  };
+  function appendLog(entry) { return window.belksTseMitschreiben(entry); }
   function getLog() {
     try { return JSON.parse(localStorage.getItem(LOG_KEY)) || []; }
     catch (e) { return []; }
@@ -32900,7 +32970,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v586"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v587"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -34717,7 +34787,9 @@ function App() {
       /* v472: Gebucht und signiert ist oben - der Ausdruck ist die Wahl des
          Kellners ("Bezahlt" oder "Bezahlt und drucken"). */
       if (drucken !== false) try {
-        const bonLines = buildZahlungLines(gastItems, orderTotal, trinkgeld || 0, payMethod);   /* v469 */
+        /* v587: ebenso auf dem Teilzahlungs-Bon. */
+        const bonLines = buildZahlungLines(gastItems, orderTotal, trinkgeld || 0, payMethod,
+                                           Number(o && o.lieferFee) || 0);   /* v469 */
         printBon("💳 ZAHLUNG — " + _label, bonLines, _label, _bonNr, new Date(), null, printerSettings, _tse, 'kunde');
       } catch (e) { console.warn("Bondruck (Teilzahlung):", e); }
 
@@ -34964,7 +35036,15 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
         // Bezahlen seinen eigenen Bon bekommen (printGastBon) -> kein Gesamt-Beleg.
         if (payMethod !== "Getrennt") {
           try {
-            const bonLines = buildZahlungLines(o.items||[], orderTotal, trinkgeld, payMethod);
+            /* ═══ v587: DIE LIEFERGEBÜHR GEHÖRT AUF DEN BELEG ═══
+               Beim Takeaway-Weg wurde sie uebergeben, hier nicht. Eine
+               Webshop-Lieferung, die als Tisch gefuehrt wird, trug die
+               Gebuehr damit zwar im Gesamtbetrag, aber nirgends
+               ausgewiesen - der Beleg ging also nicht auf, und nach
+               § 6 KassenSichV muss jede Leistung einzeln darauf stehen.
+               Ohne Gebuehr aendert sich nichts. */
+            const bonLines = buildZahlungLines(o.items||[], orderTotal, trinkgeld, payMethod,
+                                               Number(o.lieferFee) || 0);
             const delivery = o.customerName ? {name:o.customerName,phone:o.customerPhone,street:o.customerStreet,city:o.customerCity} : null;
             if (!ohneBon) printBon("💳 ZAHLUNG — Tisch " + tid, bonLines, o.label||("Tisch "+tid), _bonNr, new Date(), delivery, printerSettings, _tse, 'kunde');   /* v469 */
           } catch(e){ console.warn("Bondruck:", e); }
