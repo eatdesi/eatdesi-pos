@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v589</title>
+<title>eatDeSi POS v591</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -32970,7 +32970,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v589"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v591"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -36903,13 +36903,35 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                     var _qn = Object.keys(_q).length;
                     if (_qn) _dg.push('  \u26a0\ufe0f wartet auf Netz: ' + _qn
                       + ' Tisch(e) \u2013 ' + Object.keys(_q).join(', '));
-                    var _kf = JSON.parse(localStorage.getItem('eatdesi_tisch_konflikte') || '[]');
+                    /* ═══ v591: EIN PROTOKOLL IST KEIN ALARM ═══
+                       Hier stand "\uD83D\uDD34 Konflikte: 8" mit den Artikelnamen
+                       darunter - Eintraege von 14:00 Uhr, neun Stunden alt und
+                       laengst erledigt. Das liest sich wie ein laufender Schaden
+                       an den Daten. Wer die Kasse pruefen kommt, soll an der
+                       Diagnose nichts finden, was nach Zweifel an der
+                       Ordnungsmaessigkeit aussieht - und niemand soll an einer
+                       Zeile haengenbleiben, die nur Vergangenheit festhaelt.
+
+                       Also: keine rote Kugel, keine Artikelnamen, und was
+                       aelter als eine Woche ist, faellt heraus. Die Zeilen
+                       selbst sind ohnehin nachgetragen oder verworfen worden -
+                       das entscheidet seit v590 der Mensch am Tisch. */
+                    var _kf = [];
+                    try {
+                      var _kfRoh = JSON.parse(localStorage.getItem('eatdesi_tisch_konflikte') || '[]');
+                      var _kfGrenze = window.belksJetzt() - 7 * 24 * 60 * 60 * 1000;
+                      _kf = _kfRoh.filter(function(k){ return k && k.zeit > _kfGrenze; });
+                      if (_kf.length !== _kfRoh.length)
+                        localStorage.setItem('eatdesi_tisch_konflikte', JSON.stringify(_kf));
+                    } catch(e){ _kf = []; }
                     if (_kf.length) {
-                      _dg.push('  \uD83D\uDD34 Konflikte: ' + _kf.length);
-                      _kf.slice(-3).forEach(function(k){
-                        _dg.push('     Tisch ' + k.tid + ' um ' + _uhr(k.zeit)
-                          + ': ' + (k.fehlend || []).join(', '));
-                      });
+                      var _heute = belksTagKey(new Date());
+                      var _kfHeute = _kf.filter(function(k){
+                        try { return belksTagKey(k.zeit) === _heute; } catch(e){ return false; } });
+                      var _letzter = _kf[_kf.length - 1];
+                      _dg.push('  Tisch-Konflikte (Protokoll, 7 Tage): ' + _kf.length
+                        + (_kfHeute.length ? ', davon heute ' + _kfHeute.length : '')
+                        + ' \u2014 zuletzt ' + _uhr(_letzter.zeit) + ', erledigt');
                     }
                   }
                 } catch(e){}
@@ -37011,6 +37033,30 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                 } catch(e){}
                 _dg.push('Bildschirm wach: ' + (window.__wachSperre ? 'ja' : 'nein'));
                 try { window.__reqGes = 0; window.__reqFehl = 0; } catch(e){}
+
+                /* ═══ v591: ERST DAS URTEIL, DANN DIE EINZELHEITEN ═══
+                   Die Diagnose war eine Textwand von fuenfzig Zeilen, in der
+                   das Wichtige zwischen Lesestaenden und Versionsnummern
+                   unterging. Wer sie aufruft, will zuerst eine Antwort:
+                   ist etwas zu tun oder nicht.
+
+                   Gezaehlt wird, was die Zeilen selbst schon kennzeichnen -
+                   die rote Kugel fuer "muss jemand ansehen", das Dreieck fuer
+                   "im Auge behalten". So bleibt die Zusammenfassung richtig,
+                   auch wenn spaeter Zeilen hinzukommen: sie muss nicht
+                   nachgezogen werden, sie liest mit. */
+                try {
+                  var _ernst = _dg.filter(function(z){ return z.indexOf('\uD83D\uDD34') >= 0; }).length;
+                  var _warn  = _dg.filter(function(z){ return z.indexOf('\u26a0') >= 0
+                                                         || z.indexOf('\u26A0') >= 0; }).length;
+                  var _kopf;
+                  if (_ernst) _kopf = '\uD83D\uDD34 ' + _ernst + ' Punkt(e) brauchen Aufmerksamkeit'
+                    + (_warn ? ', dazu ' + _warn + ' Hinweis(e)' : '');
+                  else if (_warn) _kopf = '\u26A0\uFE0F ' + _warn + ' Hinweis(e) \u2014 nichts Dringendes';
+                  else _kopf = '\u2705 Keine Auff\u00e4lligkeiten';
+                  _dg.unshift(_kopf, '\u2014\u2014\u2014 Einzelheiten \u2014\u2014\u2014');
+                } catch(e){}
+
                 _txt = _txt + '\n\n' + _dg.join('\n');
               } catch(e){}
               if (typeof toast === 'function') toast(_txt); else window.alert(_txt);
@@ -48065,25 +48111,38 @@ window.belksTischKonflikt = function(tid, k){
     /* Was hatte ICH, was jetzt fehlt? Verglichen wird ueber die
        Zeilen-Kennung, nicht ueber Namen - derselbe Artikel kann mehrfach
        auf dem Tisch stehen. */
-    var fehlend = [];
+    var fehlend = [], nachtragbar = [], warGeloescht = 0;
     try {
       var fremd = {};
       ((k.daten && k.daten.items) || []).forEach(function(i){
         if (i && i._iid) fremd[i._iid] = 1;
       });
+      /* ═══ v590: EINE GELÖSCHTE ZEILE FEHLT NICHT, SIE IST WEG ═══
+         Bisher galt jede Zeile als "verloren", die drueben nicht stand -
+         auch eine, die am anderen Geraet bewusst storniert wurde. Das
+         meldete einen Verlust, wo keiner war, und haette beim Nachtragen
+         die Stornierung rueckgaengig gemacht.
+         Die Loeschmarken wissen es besser: steht fuer die Zeilen-Kennung
+         eine Marke, hat jemand sie absichtlich entfernt. */
+      var marken = {};
+      try {
+        var _m = toMetaRead();
+        marken = (_m.idel && _m.idel[tid]) || {};
+        var _mF = (_m.idelF && _m.idelF[tid]) || {};
+        Object.keys(_mF).forEach(function(id){ marken[id] = _mF[id]; });
+      } catch(e){}
       ((meins && meins.items) || []).forEach(function(i){
-        if (i && i._iid && !fremd[i._iid])
-          fehlend.push((i.qty || 1) + '\u00d7 ' + (i.name || '?'));
+        if (!i || !i._iid || fremd[i._iid]) return;
+        if (marken[i._iid]) { warGeloescht++; return; }   /* absichtlich weg */
+        fehlend.push((i.qty || 1) + '\u00d7 ' + (i.name || '?'));
+        nachtragbar.push(i);
       });
     } catch(e){}
 
+    if (warGeloescht) console.log('Tisch ' + tid + ': ' + warGeloescht
+      + ' Zeile(n) waren storniert - nicht als Verlust gemeldet');
     if (!fehlend.length) return;   // nichts von mir verloren - kein Laerm
 
-    var text = 'Tisch ' + tid + ': Ein anderes Ger\u00e4t hat diesen Tisch '
-      + 'gleichzeitig ge\u00e4ndert.\n\nDer Stand des anderen Ger\u00e4ts gilt jetzt. '
-      + 'Diese Zeilen von diesem Ger\u00e4t fehlen darin:\n\n'
-      + fehlend.map(function(z){ return '\u2022 ' + z; }).join('\n')
-      + '\n\nBitte pr\u00fcfen und bei Bedarf neu erfassen.';
     /* Festhalten, damit es auch dann auffindbar ist, wenn die Meldung
        weggetippt wird. */
     try {
@@ -48091,7 +48150,63 @@ window.belksTischKonflikt = function(tid, k){
       liste.push({ tid: tid, zeit: window.belksJetzt(), fehlend: fehlend });
       localStorage.setItem('eatdesi_tisch_konflikte', JSON.stringify(liste.slice(-30)));
     } catch(e){}
-    try { alert('\u26A0\uFE0F ' + text); } catch(e){ console.warn(text); }
+
+    /* ═══ v590: FRAGEN STATT NUR MELDEN ═══
+       Hier stand ein alert mit einem einzigen Knopf: OK. Damit war die
+       Zeile weg, und der Kellner musste sie aus dem Kopf neu tippen -
+       mitten im Service, am fremden Geraet, wo er sie gerade nicht hat.
+       Genau das ist am 26.12. passiert: ein Geraet war offline, kam
+       zurueck, und die Tasse Tee verschwand.
+
+       Zusammenfuehren waere Raten, sagte der Kommentar oben - und das
+       stimmt fuer die Maschine. Fuer den Menschen nicht: er weiss, ob
+       der Gast den Tee bestellt hat. Also wird er gefragt, statt dass
+       die Kasse fuer ihn entscheidet.
+
+       Die Vorauswahl ist "nachtragen", denn der haeufige Fall ist eine
+       neue Bestellung, die noch nirgends steht. Wer sie nicht will,
+       waehlt Abbrechen - dann bleibt es beim alten Verhalten. */
+    var kopf = '\u26A0\uFE0F Tisch ' + tid + ': Ein anderes Ger\u00e4t hat diesen '
+      + 'Tisch gleichzeitig ge\u00e4ndert.\n\nDiese Zeilen stehen nur auf DIESEM '
+      + 'Ger\u00e4t:\n\n'
+      + fehlend.map(function(z){ return '\u2022 ' + z; }).join('\n')
+      + '\n\nOK = zum aktuellen Stand hinzuf\u00fcgen'
+      + '\nAbbrechen = verwerfen (der Stand des anderen Ger\u00e4ts gilt)';
+
+    var nachtragen = false;
+    try { nachtragen = window.confirm(kopf); }
+    catch(e){ console.warn(kopf); }
+
+    if (!nachtragen || !nachtragbar.length) return;
+
+    /* Anhaengen und erneut schreiben. Die Zeilen behalten ihre Kennung -
+       mit einer neuen kaemen sie beim naechsten Abgleich als Dubletten
+       zurueck. Die Version steht schon auf dem fremden Stand, den wir
+       eben uebernommen haben, also geht dieser Schreibvorgang durch. */
+    try {
+      var stand = tische[tid];
+      if (!stand) { console.warn('Tisch ' + tid + ' ist zu - nichts nachzutragen'); return; }
+      stand.items = (stand.items || []).concat(nachtragbar);
+      tische[tid] = stand;
+      window._syncWriting = true;
+      localStorage.setItem('eatdesi_tableorders', JSON.stringify(tische));
+      window._syncWriting = false;
+      window.__belksTischeVorher = JSON.parse(JSON.stringify(tische));
+      window.dispatchEvent(new CustomEvent('eatdesi_tables_synced', { detail: tische }));
+      if (window.belksTischSchreiben) {
+        window.belksTischSchreiben(tid, stand).then(function(r2){
+          if (r2 && r2.konflikt) {
+            /* Noch ein Konflikt: ein drittes Geraet war schneller. Nicht
+               endlos weiterfragen - einmal reicht, sonst steht der
+               Kellner vor einer Kette von Dialogen. */
+            console.warn('Tisch ' + tid + ': erneuter Konflikt beim Nachtragen');
+            try { alert('\u26A0\uFE0F Tisch ' + tid + ': Beim Nachtragen hat wieder '
+              + 'ein anderes Ger\u00e4t geschrieben. Bitte am Tisch pr\u00fcfen.'); } catch(e){}
+          }
+        });
+      }
+      console.log('Tisch ' + tid + ': ' + nachtragbar.length + ' Zeile(n) nachgetragen');
+    } catch(e) { console.warn('Nachtragen:', e); }
   } catch(e) { console.warn('v424 Konflikt:', e); }
 };
 
