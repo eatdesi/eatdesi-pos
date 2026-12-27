@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v591</title>
+<title>eatDeSi POS v592</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -32970,7 +32970,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v591"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v592"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -36782,6 +36782,9 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                  die dann noch zaehlen - ohne Browser-Konsole. */
               try {
                 var _dg = [];
+                /* v592: technische Werte getrennt - sie gehoeren in die Fehlersuche,
+                   nicht in den Blick am Abend. */
+                var _tech = [];
                 var _tn = Object.keys(_to).filter(function(k){
                   if (String(k).indexOf('ta_') === 0) return false;
                   var t = _to[k]; return t && t.items && t.items.length > 0;
@@ -36889,14 +36892,14 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                   _dg.push('Tisch-Abgleich: ' + (_mod === 'neu'
                     ? 'NEU (\u00fcber die Datenbank)' : 'ALT (\u00fcber pos_state)'));
                   if (_mod === 'neu') {
-                    _dg.push('  Lesestand: ' + (localStorage.getItem('eatdesi_tisch_seq') || '0'));
+                    _tech.push('  Lesestand: ' + (localStorage.getItem('eatdesi_tisch_seq') || '0'));
                     /* v425: Die Version je offenem Tisch. Weicht sie von der
                        Datenbank ab, sieht man es sofort - das war am 28.08.
                        nur ueber SQL zu erkennen. */
                     try {
                       var _v = JSON.parse(localStorage.getItem('eatdesi_tisch_ver') || '{}');
                       var _vo = Object.keys(JSON.parse(localStorage.getItem('eatdesi_tableorders') || '{}'));
-                      if (_vo.length) _dg.push('  Versionen: ' + _vo.map(function(t){
+                      if (_vo.length) _tech.push('  Versionen: ' + _vo.map(function(t){
                         return t + '=v' + ((_v[t] && _v[t].version) || '?'); }).join('  '));
                     } catch(e){}
                     var _q = JSON.parse(localStorage.getItem('eatdesi_tisch_queue') || '{}');
@@ -36950,9 +36953,9 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                     }
                     var _mb = (_bytes / 1048576).toFixed(2);
                     var _menu = localStorage.getItem('eatdesi_menu');
-                    _dg.push('Speicher belegt: ' + _mb + ' MB'
+                    _tech.push('Speicher belegt: ' + _mb + ' MB'
                       + (_bytes > 4 * 1048576 ? '  \u26a0\ufe0f wird eng' : ''));
-                    _dg.push('Speisekarte lokal: '
+                    _tech.push('Speisekarte lokal: '
                       + (_menu ? (Object.keys(JSON.parse(_menu) || {}).length + ' Kategorien, '
                                   + (_menu.length / 1024).toFixed(0) + ' KB')
                                : '\uD83D\uDD34 FEHLT \u2013 wird aus der Cloud geholt'));
@@ -36975,7 +36978,7 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                       var v = parseInt(localStorage.getItem('eatdesi_stamp_' + k) || '0', 10);
                       return k + '=' + (v ? _uhr(v) : '-');
                     }).join('  ');
-                    _dg.push('Eigene Stempel: ' + _st);
+                    _tech.push('Eigene Stempel: ' + _st);
                   } catch(e){}
                   /* v440: Laeuft der geschuetzte Schreibweg? Wenn hier
                      nichts steht, ist belks_state_setzen nicht erreichbar
@@ -36983,18 +36986,18 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                   try {
                     var _sv = JSON.parse(localStorage.getItem('eatdesi_state_ver') || '{}');
                     var _n = Object.keys(_sv).length;
-                    _dg.push('pos_state: ' + (_n
+                    _tech.push('pos_state: ' + (_n
                       ? 'mit Version (' + _n + ' Schluessel, geschuetzt)'
                       : 'OHNE Version - alter Weg, bei mehreren Geraeten unsicher'));
                     if (_n) {
                       var _bsp = ['stornos','takeaway','customers','menu']
                         .filter(function(k){ return _sv[k] != null; })
                         .map(function(k){ return k + '=v' + _sv[k]; }).join('  ');
-                      if (_bsp) _dg.push('  ' + _bsp);
+                      if (_bsp) _tech.push('  ' + _bsp);
                     }
                   } catch(e){}
-                  _dg.push('Belegnummer: aus der Datenbank (belks_next_bon)');
-                  _dg.push('  Stand lokal: ' + (localStorage.getItem('eatdesi_bon_counter') || '0'));
+                  _tech.push('Belegnummer: aus der Datenbank (belks_next_bon)');
+                  _tech.push('  Stand lokal: ' + (localStorage.getItem('eatdesi_bon_counter') || '0'));
                   if (_off.length)
                     _dg.push('  \u26a0\ufe0f ohne Netz vergeben: ' + _off.length
                       + '  (' + _off.slice(-3).join(', ') + ')');
@@ -37019,19 +37022,19 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                            }).slice(0,6).join(', ') + ')' : ''));
                 _dg.push('Letzter Sendefehler: ' + (window.__pushFehler ? String(window.__pushFehler).slice(0,60) : 'keiner'));
                 if (window.__pushWeg) _dg.push('Sendeweg: ' + String(window.__pushWeg).slice(0,70));
-                _dg.push('Anfragen seit letztem Druck: ' + (window.__reqGes||0) + ', davon Fehler: ' + (window.__reqFehl||0));
+                _tech.push('Anfragen seit letztem Druck: ' + (window.__reqGes||0) + ', davon Fehler: ' + (window.__reqFehl||0));
                 /* v291: Die Anmeldung ist der haeufigste Grund fuer Fehler auf
                    NUR EINEM Geraet. Ohne diese zwei Zeilen sieht man nur die
                    Zahl der Fehler, aber nicht ihren Grund. */
                 try {
                   var _as = window.__authStand || {};
-                  _dg.push('Anmeldung: ' + (typeof window.belksAuthStatus === 'function' ? window.belksAuthStatus() : '?'));
-                  _dg.push('Erneuerung: ' + (_as.zeit ? _uhr(_as.zeit) : 'nie') + ' '
+                  _tech.push('Anmeldung: ' + (typeof window.belksAuthStatus === 'function' ? window.belksAuthStatus() : '?'));
+                  _tech.push('Erneuerung: ' + (_as.zeit ? _uhr(_as.zeit) : 'nie') + ' '
                            + (_as.ok ? 'ok' : 'FEHLER ' + (_as.status || '') + ' ' + (_as.text || ''))
                            + '  (gut ' + (window.__authOk||0) + ' / schlecht ' + (window.__authFehl||0)
                            + ' / wiederholt ' + (window.__authWdh||0) + ')');
                 } catch(e){}
-                _dg.push('Bildschirm wach: ' + (window.__wachSperre ? 'ja' : 'nein'));
+                _tech.push('Bildschirm wach: ' + (window.__wachSperre ? 'ja' : 'nein'));
                 try { window.__reqGes = 0; window.__reqFehl = 0; } catch(e){}
 
                 /* ═══ v591: ERST DAS URTEIL, DANN DIE EINZELHEITEN ═══
@@ -37055,7 +37058,21 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
                   else if (_warn) _kopf = '\u26A0\uFE0F ' + _warn + ' Hinweis(e) \u2014 nichts Dringendes';
                   else _kopf = '\u2705 Keine Auff\u00e4lligkeiten';
                   _dg.unshift(_kopf, '\u2014\u2014\u2014 Einzelheiten \u2014\u2014\u2014');
-                } catch(e){}
+
+                  /* ═══ v592: DIE TECHNISCHEN WERTE NUR, WENN MAN SUCHT ═══
+                     Lesestaende, Versionsnummern, Stempelzeiten - im Betrieb
+                     sieht niemand hin, und sie machen aus der Diagnose eine
+                     Wand. Ist alles in Ordnung, steht nur, wie viele es sind.
+                     Gibt es etwas zu klaeren, stehen sie da: dann sucht
+                     jemand, und dann braucht er sie. */
+                  if (_ernst || _warn) {
+                    if (_tech.length) _dg.push('\u2014\u2014\u2014 Technisch \u2014\u2014\u2014');
+                    _tech.forEach(function(z){ _dg.push(z); });
+                  } else if (_tech.length) {
+                    _dg.push('(' + _tech.length + ' technische Angaben ausgeblendet \u2014 '
+                      + 'sie erscheinen, sobald es etwas zu kl\u00e4ren gibt)');
+                  }
+                } catch(e){ try { _tech.forEach(function(z){ _dg.push(z); }); } catch(e2){} }
 
                 _txt = _txt + '\n\n' + _dg.join('\n');
               } catch(e){}
@@ -47364,7 +47381,26 @@ function toMetaWrite(m){
         delF:m.delF||{}, idelF:m.idelF||{} })); } catch(e){}
 }
 // Alte Loeschmarken wegraeumen, damit die Liste nicht ewig waechst
-function toMetaPurge(m){
+/* ═══ v592: EINE OFFEN-MARKE OHNE TISCH IST EIN GESPENST ═══
+   Am 26.12. stand in der Diagnose "Marken offen: 15=12:19:27" und
+   direkt darueber "Tische hier: keine". Tisch 15 gab es seit Stunden
+   nicht mehr, seine Marke lag noch da - ohne Grabstein daneben.
+
+   Warum: toMetaPurge raeumte del, delF, idel und idelF - ts nie. Die
+   einzige Stelle, die ts je wieder losgeworden ist, war toMerge: dort
+   entstand bei jedem Abgleich ein frisches meta-Objekt, und was nicht
+   uebernommen wurde, fiel heraus. Seit v470 laeuft der Tisch-Abgleich
+   aber ueber die Datenbank; toMerge wird nicht mehr gerufen. Seitdem
+   wachsen die Offen-Marken unbegrenzt.
+
+   Das ist nicht nur eine falsche Zeile in der Diagnose. Eine ts-Marke
+   zaehlt in jedem Vergleich mit - sie behauptet, dieser Tisch sei zu
+   dieser Zeit offen gewesen.
+
+   Aufgeraeumt wird nur, was wirklich verwaist ist: kein Tisch dazu,
+   kein Grabstein, und aelter als die Frist. Die Altersgrenze schuetzt
+   den Tisch, der gerade angelegt wird. */
+function toMetaPurge(m, tische){
   /* v588: erst kappen, dann aufraeumen. Eine Marke aus der Zukunft
      ueberlebt sonst jede Grenze - sie ist ja immer "zu jung". */
   m = belksMetaKappen(m || {});
@@ -47386,6 +47422,18 @@ function toMetaPurge(m){
     Object.keys(t).forEach(function(i){ if (t[i] < grenze) delete t[i]; });
     if (!Object.keys(t).length) delete m.idel[k];
   });
+  /* v592: verwaiste Offen-Marken. Nur mit bekannter Tischliste - ohne sie
+     waere jede Marke "verwaist", auch die der offenen Tische. */
+  if (tische) {
+    var weg = 0;
+    Object.keys(m.ts||{}).forEach(function(k){
+      if (k in tische) return;                        /* Tisch ist da */
+      if ((m.del && m.del[k]) || (m.delF && m.delF[k])) return;  /* hat Grabstein */
+      if (!(m.ts[k] < grenze)) return;                /* zu frisch */
+      delete m.ts[k]; weg++;
+    });
+    if (weg) console.log('Aufgeraeumt: ' + weg + ' Offen-Marke(n) ohne Tisch');
+  }
   return m;
 }
 // Was hat sich lokal geaendert? -> Zeitstempel bzw. Loeschmarke setzen
@@ -47415,7 +47463,10 @@ function toMetaStampChanges(neu, alt){
       if (belksIstBetriebsTisch(alt[k])) { m.delF = m.delF || {}; m.delF[k] = now; }
     }
   });
-  toMetaWrite(toMetaPurge(m));
+  /* v592: Hier ist die vollstaendige Tischliste zur Hand - der einzige
+     Ort, an dem sich sagen laesst, welche Offen-Marke keinen Tisch mehr
+     hat. */
+  toMetaWrite(toMetaPurge(m, neu));
   return m;
 }
 // Zwei Staende Tisch fuer Tisch zusammenfuehren – der juengste Eintrag gewinnt
