@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v592</title>
+<title>eatDeSi POS v593</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -11190,6 +11190,77 @@ window.belksStornosNachtragen = async function(o){
   return { getan: getan, offen: offen.length };
 };
 
+/* ═══ v593: DIE MITSCHRIFT DARF NICHT NUR IM GERÄT LIEGEN ═══
+   Am 26.12. standen in der oertlichen Mitschrift 57 Belege, am 27.12.
+   noch 2 - und die Kennung hatte gewechselt (LOCAL-DEV-JMKP42-IT7Q1EUD
+   zu ...-ECOZF0B8). Die Kennung wird einmal gewuerfelt und gespeichert;
+   eine neue heisst, dass der gespeicherte Wert weg war. Android hatte
+   den Speicher der WebView geraeumt.
+
+   Diese Mitschrift ist kein Protokoll fuer die Fehlersuche. Sie ist
+   die Grundlage des Fiskalexports und der einzige oertliche Nachweis,
+   dass ein Beleg waehrend eines Ausfalls ohne Signatur gedruckt wurde.
+   Nach § 147 AO sind das zehn Jahre.
+
+   Gespiegelt wird wie in v549: JE GERÄT, nur hochladen, nie
+   zurueckladen. Zwei Geraete, die sich gegenseitig ihre Mitschriften
+   ueberschreiben, waeren schlimmer als gar keine Spiegelung - deshalb
+   steht die Geraetekennung im Schluessel.
+
+   Geschrieben wird nur, wenn sich etwas geaendert hat. Der Takt laeuft
+   alle zwei Minuten; eine Mitschrift bei jedem Lauf hochzuladen haette
+   das Egress-Kontingent gefressen, an dem dieses Projekt schon einmal
+   haengengeblieben ist. */
+var BELKS_LOG_SPIEGEL_MAX = 2000;      /* so viele Eintraege reisen mit */
+var BELKS_LOG_SPIEGEL_STAND = "belks_tse_log_gespiegelt";
+
+window.belksTseLogSpiegeln = async function(erzwingen){
+  if (typeof belksStateSchreiben !== "function") return { ok:false, grund:"kein Abgleich" };
+  var geraet = String(window._deviceId || "unbekannt");
+  var log = [];
+  try { log = JSON.parse(localStorage.getItem('eatdesi_tse_log') || '[]') || []; } catch(e){ log = []; }
+  if (!Array.isArray(log)) log = [];
+
+  /* Woran erkennt man eine Aenderung? An der Zahl allein nicht: wird
+     die Mitschrift gekuerzt, bleibt sie gleich, waehrend vorne etwas
+     abfaellt. Also Zahl UND der letzte Eintrag. */
+  var letzte = log.length ? log[log.length - 1] : null;
+  var marke = log.length + "|" + (letzte && letzte.tse && letzte.tse.txNumber) + "|"
+            + (letzte && letzte.bonNr);
+  if (!erzwingen) {
+    try {
+      if (localStorage.getItem(BELKS_LOG_SPIEGEL_STAND) === marke)
+        return { ok:true, unveraendert:true, zahl: log.length };
+    } catch(e){}
+  }
+  if (!log.length) return { ok:true, zahl:0 };
+
+  var teil = log.slice(-BELKS_LOG_SPIEGEL_MAX);
+  var inhalt = {
+    zeit: new Date().toISOString(),
+    geraet: geraet,
+    gesamt: log.length,
+    /* Steht hier weniger als "gesamt", weiss der Leser, dass der
+       Anfang fehlt - und muss ihn nicht fuer vollstaendig halten. */
+    gespiegelt: teil.length,
+    serial: (function(){
+      try { var c = JSON.parse(localStorage.getItem('eatdesi_tse_cfg') || '{}');
+            return c.localSerial || null; } catch(e){ return null; }
+    })(),
+    eintraege: teil
+  };
+  try {
+    var erg = await belksStateSchreiben("tse_log_" + geraet, inhalt, undefined);
+    if (erg && erg.ok) {
+      try { localStorage.setItem(BELKS_LOG_SPIEGEL_STAND, marke); } catch(e){}
+      return { ok:true, zahl: teil.length, gesamt: log.length };
+    }
+    return { ok:false, fehler: erg && erg.fehler };
+  } catch(e){
+    return { ok:false, grund: (e && e.message) || String(e) };
+  }
+};
+
 window.belksFispaySpiegeln = async function(){
   if(typeof belksStateSchreiben !== "function") return { ok:false, grund:"kein Abgleich" };
   var geraet = String(window._deviceId || "unbekannt");
@@ -11205,6 +11276,10 @@ window.belksFispaySpiegeln = async function(){
      gibt es nichts zusammenzufuehren. */
   try {
     var erg = await belksStateSchreiben("fispay_stand_" + geraet, inhalt, undefined);
+    /* v593: die Mitschrift gleich mit - sie faehrt im selben Takt,
+       schreibt aber nur, wenn sich etwas geaendert hat. */
+    try { await window.belksTseLogSpiegeln(); }
+    catch(e){ console.warn('TSE-Mitschrift spiegeln:', e); }
     return { ok: !!(erg && erg.ok), fehler: erg && erg.fehler };
   } catch(e){
     return { ok:false, grund: (e && e.message) || String(e) };
@@ -11302,6 +11377,65 @@ window.belksVorgangBeginnen = async function(o){
 
 /* Bricht einen begonnenen Vorgang ab. Wird beim Stornieren eines
    bereits gespeicherten Tisches gebraucht. */
+/* ═══ v593: EIN OFFENER BELEG SPERRT DEN TAG FÜR IMMER ═══
+   Am 27.12. stand da: "Der Tagesabschluss geht nicht, solange 1
+   Beleg(e) offen sind: 2026122600013." Der 26.12. liess sich seitdem
+   nicht mehr schliessen - und jeder weitere Tag genauso wenig, denn
+   die TSE will sie der Reihe nach.
+
+   Ein solcher Vorgang entsteht, wenn der Start gesendet wurde und der
+   Abschluss nie ankam: der Gast geht, der Tisch wird storniert, oder
+   die TSE faellt dazwischen aus. Der Baustein zum Abbrechen war
+   laengst da (belksVorgangAbbrechen, FiscalTransactionType "Cancel"),
+   nur fuehrte kein Weg dorthin - er wurde allein beim Storno gerufen.
+
+   Die Belegschluessel stehen in der Fehlermeldung und werden seit
+   v564 mitgespeichert. Von dort nimmt diese Funktion sie. */
+window.belksOffeneBelegeAbbrechen = async function(schluessel, o){
+  o = o || {};
+  var liste = [];
+  if (Array.isArray(schluessel)) liste = schluessel.slice();
+  else if (schluessel) liste = [schluessel];
+  else {
+    /* Nichts uebergeben: dann die aus dem letzten Fehlversuch. */
+    try {
+      var f = window.belksAbschlussFehlerGemerkt && window.belksAbschlussFehlerGemerkt();
+      liste = (f && f.offeneBelege) || [];
+    } catch(e){ liste = []; }
+  }
+  liste = liste.filter(function(k){ return k && String(k).trim(); });
+  if (!liste.length) return { getan:false, grund:"keine offenen Belege bekannt", zahl:0 };
+  if (!window.belksFispayBereit || !window.belksFispayBereit()){
+    return { getan:false, grund:"FISPAY ist nicht bereit", zahl:0 };
+  }
+
+  var fertig = 0, reste = [], meldungen = [];
+  for (var i = 0; i < liste.length; i++){
+    var k = String(liste[i]).trim();
+    try {
+      var r = await window.belksVorgangAbbrechen({ schluessel: k }, o);
+      if (r && r.getan) { fertig++; }
+      else {
+        /* Ein Vorgang, den FISPAY gar nicht (mehr) kennt, ist aus
+           unserer Sicht erledigt - er sperrt nichts mehr. */
+        var g = (r && r.grund) || "";
+        if (/unknown|not found|nicht gefunden|NotFound/i.test(g)) { fertig++; }
+        else { reste.push(k); meldungen.push(k + ": " + g); }
+      }
+    } catch(e){
+      reste.push(k);
+      meldungen.push(k + ": " + ((e && e.message) || String(e)));
+    }
+  }
+  /* Ging alles, darf der gemerkte Fehlschlag weg - sonst steht die
+     alte Meldung weiter da und niemand traut dem Ergebnis. */
+  if (!reste.length) {
+    try { window.localStorage.removeItem(BELKS_ABSCHLUSS_FEHLER_LAGER); } catch(e){}
+  }
+  return { getan: !reste.length, zahl: fertig, offen: reste,
+           grund: meldungen.join(" \u00b7 ") };
+};
+
 window.belksVorgangAbbrechen = async function(vorgang, o){
   o = o || {};
   if(!vorgang || !vorgang.schluessel) return { getan:false, grund:"kein Vorgang" };
@@ -11502,7 +11636,38 @@ function FispayAbschlussBox(){
     fehlschlag && /*#__PURE__*/React.createElement("div", {
       style:{ background:"#fff8e1", border:"1px solid #ffcc80", borderRadius:7, padding:"7px 9px",
               fontSize:11, color:"#e65100", lineHeight:1.5, marginBottom:6 } },
-      "Letzter Versuch (" + (fehlschlag.woher || "?") + ") ist gescheitert: " + fehlschlag.grund),
+      "Letzter Versuch (" + (fehlschlag.woher || "?") + ") ist gescheitert: " + fehlschlag.grund,
+      /* ═══ v593: DER KNOPF ZUM AUFLÖSEN ═══
+         Die Belegschluessel stehen in der Meldung - aber ohne diesen
+         Knopf musste man sie bei FISPAY von Hand suchen und dort
+         abbrechen. Bis dahin war der Tag gesperrt und mit ihm alle
+         folgenden. */
+      (fehlschlag.offeneBelege && fehlschlag.offeneBelege.length > 0)
+        && /*#__PURE__*/React.createElement("div", { style:{ marginTop:7 } },
+        /*#__PURE__*/React.createElement("button", {
+          onClick: async function(){
+            var n = fehlschlag.offeneBelege.length;
+            if (!window.confirm("\u26A0\uFE0F " + n + " offene(r) Beleg(e) bei FISPAY abbrechen?\n\n"
+              + fehlschlag.offeneBelege.join("\n")
+              + "\n\nDas ist richtig, wenn der Vorgang begonnen, aber nie bezahlt wurde \u2014 "
+              + "etwa weil die TSE dazwischen ausgefallen ist. Ein bezahlter Beleg wird dadurch "
+              + "NICHT storniert; der ist bei FISPAY nicht offen.")) return;
+            try {
+              var r = await window.belksOffeneBelegeAbbrechen(fehlschlag.offeneBelege);
+              if (r.getan) alert("\u2705 " + r.zahl + " Beleg(e) abgebrochen.\n\n"
+                + "Der Tagesabschluss kann jetzt noch einmal versucht werden.");
+              else alert("\u26A0\uFE0F " + r.zahl + " abgebrochen, "
+                + ((r.offen && r.offen.length) || 0) + " nicht:\n" + (r.grund || ""));
+            } catch(e){
+              alert("\u26A0\uFE0F Abbruch nicht m\u00f6glich: " + ((e && e.message) || e));
+            }
+          },
+          style:{ width:"100%", padding:9, borderRadius:7, border:"1px solid #e65100",
+                  background:"#fff", color:"#e65100", cursor:"pointer",
+                  fontFamily:"inherit", fontWeight:700, fontSize:11 }
+        }, "\uD83D\uDD13 " + fehlschlag.offeneBelege.length
+             + " offene(n) Beleg(e) abbrechen")
+      )),
     /* v547: Belege, die waehrend eines Ausfalls ohne Signatur
        gedruckt wurden. Ohne diese Zeile faellt ein Ausfall erst bei
        der Pruefung auf - und dann ist es zu spaet, ihn zu heilen. */
@@ -32970,7 +33135,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v592"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v593"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
