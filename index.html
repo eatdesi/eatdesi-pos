@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v593</title>
+<title>eatDeSi POS v594</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -10652,6 +10652,81 @@ window.belksNachsigEntfernen = function(id){
   return l.length;
 };
 
+/* ═══ v594: WAS IST AUS DEM AUSFALL GEWORDEN? ═══
+   Die Liste der Ausfaelle zeigte seit v497 zwei Zustaende an:
+   "nachsigniert" und "offen". Den ersten hat sie nie gezeigt, weil
+   das Feld nirgends auf true gesetzt wurde. Also stand jeder
+   Ausfall, den es je gab, auf "offen" - auch der vom 27.12., dessen
+   Belege laengst nach Vorschrift behandelt sind.
+
+   Fuer einen Pruefer liest sich "offen" als: hier fehlt noch etwas.
+   Dabei ist der Ausfallvermerk auf dem Bon nach § 146a AO die
+   vorgeschriebene Behandlung, wenn nicht nachsigniert werden kann.
+   Das ist erledigt, nicht offen.
+
+   Der Zustand wird darum nicht mehr gemerkt, sondern aus dem
+   abgelesen, was wirklich da ist: der Mitschrift und der
+   Warteschlange. Ein gemerktes Feld kann veralten; ein abgelesener
+   Zustand nicht.
+
+   Fuenf Zustaende, und einer davon ist unbequem:
+     nachsigniert  - die Mitschrift hat den Beleg MIT Signatur
+     dokumentiert  - Ausfallvermerk gilt, es wird nicht mehr versucht
+     pruefen       - ungewiss, bei FISPAY koennte schon etwas liegen
+     offen         - wird noch versucht
+     unbekannt     - weder Mitschrift noch Warteschlange wissen etwas
+
+   "unbekannt" ist der unbequeme. Er entsteht, wenn der Speicher
+   geraeumt wurde, wie am 27.12. Dann als "nachsigniert" anzuzeigen
+   waere eine Behauptung, fuer die es keinen Beleg gibt - und damit
+   schlimmer als jedes rote Feld. */
+window.belksAusfallLage = function(){
+  var aus = [];
+  try { aus = (window.TSE && window.TSE.ausfallListe) ? window.TSE.ausfallListe() : []; } catch(e){}
+  var warte = [];
+  try { warte = (window.belksNachsigListe ? window.belksNachsigListe() : []) || []; } catch(e){}
+  var log = [];
+  try { log = (window.TSE && window.TSE.getLog) ? (window.TSE.getLog() || []) : []; } catch(e){}
+
+  /* Alte Eintraege (vor v594) haben keine bonNr. Fuer die bleibt die
+     Zuordnung ueber die Zeit: Ausfall und Warteschlangen-Eintrag
+     entstehen im selben Block, Millisekunden auseinander. */
+  var FENSTER = 60 * 1000;
+
+  return aus.map(function(a){
+    var t = Date.parse(a && a.zeit) || 0;
+    var bon = (a && a.bonNr) || null;
+
+    var w = null;
+    for (var i = 0; i < warte.length; i++) {
+      var e = warte[i]; if (!e) continue;
+      if (bon && e.bonNr) { if (e.bonNr === bon) { w = e; break; } continue; }
+      if (t && e.zeit && Math.abs((Date.parse(e.zeit) || 0) - t) <= FENSTER) { w = e; break; }
+    }
+    if (w) {
+      if (w.ungewiss)  return { zeit:a.zeit, bonNr:bon||w.bonNr, stand:'pruefen' };
+      if (w.unheilbar) return { zeit:a.zeit, bonNr:bon||w.bonNr, stand:'dokumentiert' };
+      return { zeit:a.zeit, bonNr:bon||w.bonNr, stand:'offen' };
+    }
+
+    /* Nicht mehr in der Warteschlange. Beweist die Mitschrift die
+       Signatur? Ein nachsignierter Beleg steht dort ein zweites Mal,
+       diesmal ohne Ausfallvermerk. */
+    if (bon) {
+      for (var j = log.length - 1; j >= 0; j--) {
+        var l = log[j]; if (!l || l.bonNr !== bon) continue;
+        if (l.tse && !l.tse.tseAusfall) return { zeit:a.zeit, bonNr:bon, stand:'nachsigniert' };
+      }
+      return { zeit:a.zeit, bonNr:bon, stand:'unbekannt' };
+    }
+    /* Ohne bonNr (vor v594) laesst sich nichts beweisen. Die
+       Warteschlange wirft nie etwas Unerledigtes weg - dass nichts
+       mehr drinsteht, ist darum ein brauchbares Zeichen, aber kein
+       Beweis. Also sagen wir, was wir wissen, und nicht mehr. */
+    return { zeit:a.zeit, bonNr:null, stand:'erledigt' };
+  });
+};
+
 window.belksNachsigOffen = function(){
   var l = window.belksNachsigListe();
   return {
@@ -14222,10 +14297,16 @@ var TSE = (function () {
   /* v497: LUECKE 1 - haelt fest, WANN ein echter TSE-Ausfall passiert ist.
      Getrennt vom normalen Signatur-Log, damit die Diagnose-Liste schnell
      bleibt, auch wenn das Hauptprotokoll irgendwann sehr lang wird. */
-  function merkeAusfall(ts) {
+  /* v594: Die bonNr muss mit. Ohne sie laesst sich spaeter nicht
+     sagen, was aus dem Beleg geworden ist - und genau das stand
+     seit v497 offen: das Feld "nachsigniert" wurde hier auf false
+     gesetzt und NIE WIEDER ANGEFASST. Kein Pfad im ganzen Programm
+     setzte es je auf true. Jeder Ausfall seit v497 steht deshalb
+     fuer immer auf "offen", auch die laengst erledigten. */
+  function merkeAusfall(ts, order) {
     var arr = [];
     try { arr = JSON.parse(localStorage.getItem(AUSFALL_KEY)) || []; } catch (e) {}
-    arr.push({ zeit: ts, nachsigniert: false });
+    arr.push({ zeit: ts, bonNr: (order && order.bonNr) || null, nachsigniert: false });
     if (arr.length > 200) arr = arr.slice(-200);   // waechst nicht unbegrenzt
     try { localStorage.setItem(AUSFALL_KEY, JSON.stringify(arr)); } catch (e) {}
   }
@@ -14488,7 +14569,7 @@ var TSE = (function () {
            angekommen sein. Das muss mit, sonst wuerde der Beleg
            spaeter blind ein zweites Mal gesendet. */
         result.tseUngewiss = _ungewiss;
-        merkeAusfall(ts);
+        merkeAusfall(ts, order);
         /* v547: In die Nachsignatur. Ohne diese Zeile bliebe der
            Ausfall ein Vermerk auf Papier und sonst nichts. */
         try {
@@ -33135,7 +33216,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v593"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v594"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -38040,6 +38121,9 @@ function TSESetupView() {
   var [ausfaelle, setAusfaelle] = R.useState(function(){ return window.TSE.ausfallListe ? window.TSE.ausfallListe() : []; });   /* v497 */
 
   var refresh = function(){ setSt(window.TSE.status()); if(window.TSE.ausfallListe) setAusfaelle(window.TSE.ausfallListe()); };
+  /* v594: der abgelesene Zustand je Ausfall - gleiche Reihenfolge
+     wie ausfaelle, darum unten ueber den Index zugeordnet. */
+  var _lage = (window.belksAusfallLage && window.belksAusfallLage()) || [];
   R.useEffect(function(){ var t = setInterval(refresh, 3000); return function(){ clearInterval(t); }; }, []);
   /* v548: cfg, upd, save und saved sind mit den fiskaly-Feldern
      weggefallen. Sie hielten Zugangsdaten fuer einen Account, den
@@ -38108,9 +38192,20 @@ function TSESetupView() {
           ? R.createElement('div', null, 'Zertifizierung: ' + _fiskal.tseZertifizierung) : null,
         echteTse && _fiskal && _fiskal.zertifikatTage != null
           ? R.createElement('div', null, 'Zertifikat läuft in ' + _fiskal.zertifikatTage + ' Tagen ab.') : null,
+        /* ═══ v594: ZWEI ZAHLEN, DIE NICHTS MITEINANDER ZU TUN HABEN ═══
+           Hier stand "13 Belege, Zähler 10" nebeneinander. Wer das
+           liest, rechnet 13 minus 10 und denkt an drei fehlende
+           Signaturen. Es sind keine: die Mitschrift kennt seit v587
+           alle sechs Signierwege, der Zähler geht nur in signOrder
+           hoch - einem davon. Er gehoert zum oertlichen Notbehelf
+           und sagt ueber die FISPAY-Belege gar nichts.
+           Also getrennt, und der Zähler nur dort, wo er etwas
+           bedeutet: im oertlichen Modus. */
         R.createElement('div', { style:{ marginTop:6, color:'#888' } },
-          'Örtliche Mitschrift der Kasse: ' + (st.logCount || 0) + ' Belege, Zähler '
-          + (st.counters.sigCounter || 0) + (st.serial ? ' (' + st.serial + ')' : '')),
+          'Örtliche Mitschrift der Kasse: ' + (st.logCount || 0) + ' Belege'
+          + (st.serial ? ' (' + st.serial + ')' : '')),
+        !echteTse ? R.createElement('div', { style:{ color:'#888' } },
+          'Signaturzähler des örtlichen Modus: ' + (st.counters.sigCounter || 0)) : null,
         !echteTse ? null : R.createElement('div', { style:{ color:'#888' } },
           'Was bei FISPAY steht, zeigt der Kasten „TSE-Baustein" weiter unten.')
       ),
@@ -38141,13 +38236,25 @@ function TSESetupView() {
     ausfaelle.length > 0 ? R.createElement('div', { style:{ background:'#fff', borderRadius:12, padding:16, border:'2px solid #ef9a9a', marginBottom:12 } },
       R.createElement('div', { style:{ fontWeight:800, marginBottom:10, fontSize:14, color:'#c62828' } }, '⚠️ TSE-Ausfälle (' + ausfaelle.length + ')'),
       R.createElement('div', { style:{ fontSize:12, color:'#888', marginBottom:10, lineHeight:1.5 } },
-        'Diese Belege wurden lokal signiert, weil die TSE in dem Moment nicht erreichbar war. Sie sind gültig gebucht - der Ausfall muss aber dokumentiert bleiben.'),
+        'Diese Belege wurden lokal signiert, weil die TSE in dem Moment nicht erreichbar war. Sie sind gültig gebucht - der Ausfall muss aber dokumentiert bleiben. „Dokumentiert" heißt: der Ausfallvermerk auf dem Bon gilt, nachsigniert wird nicht mehr. Das ist die vorgeschriebene Behandlung, kein offener Punkt.'),
       R.createElement('div', { style:{ maxHeight:220, overflowY:'auto' } },
         ausfaelle.slice().reverse().map(function(a, i){
           var d = new Date(a.zeit);
           return R.createElement('div', { key:i, style:{ display:'flex', justifyContent:'space-between', alignItems:'center', padding:'7px 0', borderBottom:'1px solid #f5f5f5', fontSize:12.5 } },
             R.createElement('span', null, d.toLocaleDateString('de-DE') + ' · ' + d.toLocaleTimeString('de-DE')),
-            R.createElement('span', { style:{ fontWeight:700, color: a.nachsigniert ? '#2e7d32' : '#e65100' } }, a.nachsigniert ? '✓ nachsigniert' : 'offen')
+            (function(){
+              var L = (_lage && _lage[ausfaelle.length - 1 - i]) || null;
+              var stand = (L && L.stand) || 'offen';
+              var W = {
+                nachsigniert: ['✓ nachsigniert', '#2e7d32'],
+                dokumentiert: ['✓ dokumentiert', '#2e7d32'],
+                erledigt:     ['✓ erledigt',     '#2e7d32'],
+                pruefen:      ['prüfen',         '#e65100'],
+                offen:        ['offen',          '#e65100'],
+                unbekannt:    ['nicht mehr nachweisbar', '#757575']
+              }[stand] || ['offen', '#e65100'];
+              return R.createElement('span', { style:{ fontWeight:700, color: W[1] } }, W[0]);
+            })()
           );
         })
       )
