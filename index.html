@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v594</title>
+<title>eatDeSi POS v595</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -10693,21 +10693,35 @@ window.belksAusfallLage = function(){
      entstehen im selben Block, Millisekunden auseinander. */
   var FENSTER = 60 * 1000;
 
+  /* v595: Jeder Zustand bringt seine Begruendung mit. Am 29.12. stand
+     der Ausfall vom 27.12. auf "offen", und kein Weg durch diesen Code
+     haette das ergeben duerfen - ich konnte es nicht nachsehen, weil
+     die Daten auf dem Geraet liegen. Ein Zustand ohne Begruendung ist
+     nicht pruefbar; also traegt er sie jetzt bei sich. */
   return aus.map(function(a){
     var t = Date.parse(a && a.zeit) || 0;
     var bon = (a && a.bonNr) || null;
+    var sp = 'Ausfall ' + (a && a.zeit) + (bon ? ', Bon ' + bon : ', ohne Bon-Nr (vor v594)')
+           + ' · Warteschlange: ' + warte.length + ', Mitschrift: ' + log.length;
 
-    var w = null;
+    var w = null, wie = null;
     for (var i = 0; i < warte.length; i++) {
       var e = warte[i]; if (!e) continue;
-      if (bon && e.bonNr) { if (e.bonNr === bon) { w = e; break; } continue; }
-      if (t && e.zeit && Math.abs((Date.parse(e.zeit) || 0) - t) <= FENSTER) { w = e; break; }
+      if (bon && e.bonNr) { if (e.bonNr === bon) { w = e; wie = 'über die Bon-Nr'; break; } continue; }
+      if (t && e.zeit && Math.abs((Date.parse(e.zeit) || 0) - t) <= FENSTER) {
+        w = e; wie = 'über die Zeit (' + Math.round(Math.abs((Date.parse(e.zeit)||0) - t)/1000) + ' s Abstand)'; break;
+      }
     }
     if (w) {
-      if (w.ungewiss)  return { zeit:a.zeit, bonNr:bon||w.bonNr, stand:'pruefen' };
-      if (w.unheilbar) return { zeit:a.zeit, bonNr:bon||w.bonNr, stand:'dokumentiert' };
-      return { zeit:a.zeit, bonNr:bon||w.bonNr, stand:'offen' };
+      var g = sp + ' · in der Warteschlange gefunden ' + wie
+            + ' · ungewiss=' + (!!w.ungewiss) + ', unheilbar=' + (!!w.unheilbar)
+            + ', Versuche=' + (w.versuche || 0)
+            + (w.letzterFehler ? ', zuletzt: ' + w.letzterFehler : '');
+      if (w.ungewiss)  return { zeit:a.zeit, bonNr:bon||w.bonNr, stand:'pruefen', warum:g };
+      if (w.unheilbar) return { zeit:a.zeit, bonNr:bon||w.bonNr, stand:'dokumentiert', warum:g };
+      return { zeit:a.zeit, bonNr:bon||w.bonNr, stand:'offen', warum:g };
     }
+    sp += ' · nichts in der Warteschlange';
 
     /* Nicht mehr in der Warteschlange. Beweist die Mitschrift die
        Signatur? Ein nachsignierter Beleg steht dort ein zweites Mal,
@@ -10715,15 +10729,20 @@ window.belksAusfallLage = function(){
     if (bon) {
       for (var j = log.length - 1; j >= 0; j--) {
         var l = log[j]; if (!l || l.bonNr !== bon) continue;
-        if (l.tse && !l.tse.tseAusfall) return { zeit:a.zeit, bonNr:bon, stand:'nachsigniert' };
+        if (l.tse && !l.tse.tseAusfall)
+          return { zeit:a.zeit, bonNr:bon, stand:'nachsigniert',
+                   warum: sp + ' · die Mitschrift hat den Bon mit Signatur' };
       }
-      return { zeit:a.zeit, bonNr:bon, stand:'unbekannt' };
+      return { zeit:a.zeit, bonNr:bon, stand:'unbekannt',
+               warum: sp + ' · die Mitschrift kennt den Bon nicht (mehr)' };
     }
     /* Ohne bonNr (vor v594) laesst sich nichts beweisen. Die
        Warteschlange wirft nie etwas Unerledigtes weg - dass nichts
        mehr drinsteht, ist darum ein brauchbares Zeichen, aber kein
        Beweis. Also sagen wir, was wir wissen, und nicht mehr. */
-    return { zeit:a.zeit, bonNr:null, stand:'erledigt' };
+    return { zeit:a.zeit, bonNr:null, stand:'erledigt',
+             warum: sp + ' · ohne Bon-Nr kein Nachweis möglich; die Warteschlange '
+                  + 'wirft nichts Unerledigtes weg, also gilt er als erledigt' };
   });
 };
 
@@ -33216,7 +33235,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v594"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v595"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -38244,7 +38263,12 @@ function TSESetupView() {
             R.createElement('span', null, d.toLocaleDateString('de-DE') + ' · ' + d.toLocaleTimeString('de-DE')),
             (function(){
               var L = (_lage && _lage[ausfaelle.length - 1 - i]) || null;
-              var stand = (L && L.stand) || 'offen';
+              /* ═══ v595: KEIN ZUSTAND OHNE GRUNDLAGE ═══
+                 Hier stand als Vorgabe 'offen'. Liess sich der Zustand
+                 nicht ablesen, behauptete die Anzeige trotzdem einen -
+                 derselbe Fehler, den v594 beheben sollte, nur anders
+                 verpackt. Jetzt sagt sie, dass sie es nicht weiss. */
+              var stand = (L && L.stand) || null;
               var W = {
                 nachsigniert: ['✓ nachsigniert', '#2e7d32'],
                 dokumentiert: ['✓ dokumentiert', '#2e7d32'],
@@ -38252,8 +38276,15 @@ function TSESetupView() {
                 pruefen:      ['prüfen',         '#e65100'],
                 offen:        ['offen',          '#e65100'],
                 unbekannt:    ['nicht mehr nachweisbar', '#757575']
-              }[stand] || ['offen', '#e65100'];
-              return R.createElement('span', { style:{ fontWeight:700, color: W[1] } }, W[0]);
+              }[stand] || ['Zustand nicht ablesbar', '#757575'];
+              var warum = (L && L.warum)
+                        || ('kein Eintrag in der Lage (' + (_lage ? _lage.length : 'keine')
+                            + ' für ' + ausfaelle.length + ' Ausfälle)');
+              return R.createElement('span', {
+                style:{ fontWeight:700, color: W[1], textDecoration:'underline dotted', cursor:'pointer' },
+                title: warum,
+                onClick: function(){ window.alert('Warum „' + W[0] + '"?\n\n' + warum); }
+              }, W[0]);
             })()
           );
         })
