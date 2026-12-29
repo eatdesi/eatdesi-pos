@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v597</title>
+<title>eatDeSi POS v599</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8456,7 +8456,11 @@ function FispayKoppelnBox(props){
       onChange:function(ev){ setSaleId(ev.target.value.toUpperCase()); }, style:feld }),
     /*#__PURE__*/React.createElement("input", { value:code, placeholder:"Pairing-Code, 12 Zeichen",
       onChange:function(ev){ setCode(ev.target.value.toUpperCase()); }, style:feld }),
-    /*#__PURE__*/React.createElement("input", { value:serie, placeholder:"Seriennummer, z. B. test-cafe-01",
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:11, color:"#558b2f", lineHeight:1.45, marginBottom:3 } },
+      "Seriennummer DIESER Kasse — die vergeben Sie selbst, z. B. eatdesi-fz-01. "
+      + "Nicht die Nummer der TSE: die kommt beim Koppeln von FISPAY zurück."),
+    /*#__PURE__*/React.createElement("input", { value:serie, placeholder:"z. B. eatdesi-fz-01",
       onChange:function(ev){ setSerie(ev.target.value); }, style:feld }),
 
     /*#__PURE__*/React.createElement("div", { style:{ display:"flex", gap:7, marginBottom:7 } },
@@ -8772,8 +8776,19 @@ window.belksKoppelnVorschau = function(o){
      Eine Warnung, kein Riegel - es kann auch eine neue Sandbox-
      Kennung sein, und die Kasse weiss nicht, welche FISPAY vergibt. */
   var BEKANNTE_SANDBOX = "REG-00000048";
+  var ECHTE = { "REG-00000011":"eatDeSi Fritzlar",
+                "REG-00000012":"eatDeSi Bad Wildungen",
+                "REG-00000013":"eatDeSi Felsberg" };
   var achtung = null;
-  if (!echt && sid && sid !== BEKANNTE_SANDBOX) {
+  if (!echt && ECHTE[sid]) {
+    /* Keine Vermutung mehr: FISPAY hat diese Kennungen am 29.12. als
+       Produktionskennungen genannt. Sie in die Sandbox zu schicken
+       ist mit Sicherheit nicht gewollt. */
+    achtung = sid + " ist die Produktionskennung f\u00FCr " + ECHTE[sid]
+            + ". Oben steht aber \u201ETestumgebung\u201C \u2014 damit entsteht kein "
+            + "g\u00FCltiges Zertifikat und der Pairing-Code ist verbraucht. "
+            + "Erst auf \u201EProduktion\u201C umstellen.";
+  } else if (!echt && sid && sid !== BEKANNTE_SANDBOX) {
     achtung = "Diese SaleID kennen wir nicht aus der Sandbox (dort war es "
             + BEKANNTE_SANDBOX + "). Ist das eine Produktionskennung, muss oben "
             + "\u201EProduktion\u201C stehen \u2014 sonst entsteht kein g\u00FCltiges "
@@ -8787,7 +8802,7 @@ window.belksKoppelnVorschau = function(o){
     achtung: achtung,
     zeilen: [
       ["SaleID", sid],
-      ["Seriennummer", String(o.seriennummer).trim() + " — bindet unveränderlich"],
+      ["Seriennummer dieser Kasse", String(o.seriennummer).trim() + " — bindet unveränderlich"],
       ["Pairing-Code", belksCodeNormal(o.code)],
       ["Kasse", "Belks AI POS, Belks Direktvertrieb GmbH"]
     ]
@@ -9279,7 +9294,7 @@ function FispayNeuKoppelnBox(props){
         onClick: function(){ setOffen(true); },
         style:{ padding:"3px 7px", borderRadius:7, border:"1px solid #e0e0e0",
                 background:"transparent", color:"#9e9e9e", fontSize:10 } },
-        "Neu koppeln …"));
+        "Abmelden / neu koppeln …"));
   }
 
   return /*#__PURE__*/React.createElement("div", {
@@ -9288,8 +9303,10 @@ function FispayNeuKoppelnBox(props){
     /*#__PURE__*/React.createElement("div", {
       style:{ fontSize:11, color:"#e65100", lineHeight:1.5, marginBottom:6 } },
       "Das verwirft den Schlüssel dieser Kasse. Das jetzige Zertifikat ist danach "
-      + "unbrauchbar, und es braucht einen neuen Kopplungscode aus dem FISPAY-Portal. "
-      + "Bis dahin kann diese Kasse nicht signieren."),
+      + "unbrauchbar, und diese Kasse kann nicht mehr signieren. "
+      + "Das ist zugleich der Weg, ein Gerät ganz abzumelden: danach einfach "
+      + "keinen neuen Code eingeben. Soll es später wieder signieren, braucht "
+      + "es einen frischen Kopplungscode aus dem FISPAY-Portal."),
     /*#__PURE__*/React.createElement("input", {
       value: text, onChange: function(ev){ setText(ev.target.value); },
       placeholder: satz, autoCapitalize:"characters", autoCorrect:"off", spellCheck:false,
@@ -33315,7 +33332,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v597"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v599"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
