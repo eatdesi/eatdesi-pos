@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v605</title>
+<title>eatDeSi POS v606</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -9353,7 +9353,10 @@ function FispayNeuKoppelnBox(props){
     return /*#__PURE__*/React.createElement("div", { style:{ marginTop:8 } },
       /*#__PURE__*/React.createElement("div", {
         style:{ fontSize:11, color:"#888", marginBottom:4, lineHeight:1.4 } },
-        "Dieses Gerät ganz abmelden (Schlüssel verwerfen) oder an eine andere TSE koppeln:"),
+        "Dieses Gerät ganz abmelden (Schlüssel verwerfen) oder an eine andere TSE koppeln. "
+        + "Die Felder für die neue Kopplung (SaleID, Code, Seriennummer) erscheinen erst, "
+        + "wenn der alte Schlüssel verworfen ist — bei einem Pairing-Termin also besser "
+        + "vorher erledigen, der Code gilt nur 15 Minuten:"),
       /*#__PURE__*/React.createElement("button", {
         onClick: function(){ setOffen(true); },
         style:{ padding:"3px 7px", borderRadius:7, border:"1px solid #e0e0e0",
@@ -33432,7 +33435,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v605"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v606"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
