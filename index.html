@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v603</title>
+<title>eatDeSi POS v605</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8301,7 +8301,11 @@ window.belksFispayZustand = async function(){
   var schutz = z.strongBox ? "im Sicherheitschip (StrongBox)"
              : z.hardwareGeschuetzt ? "in der geschützten Hardware"
              : "NUR IN SOFTWARE — das erfüllt CONN-27 nicht, bitte den Chef informieren";
-  var text = "Gekoppelt als " + (z.zertifikatCn || "unbekannt") + ", Schlüssel " + schutz + ".";
+  var _umg = (window.belksUmgebung ? window.belksUmgebung() : null);
+  var _welt = (_umg === "produktion") ? " \u2014 Produktion"
+            : (_umg === "test" ? " \u2014 Testumgebung" : "");
+  var text = "Gekoppelt als " + (z.zertifikatCn || "unbekannt") + _welt
+           + ", Schlüssel " + schutz + ".";
   if(z.ablaufMs){
     var tage = Math.floor((z.ablaufMs - Date.now()) / 86400000);
     if(tage < 0)       text += " Das Zertifikat ist seit " + (-tage) + " Tagen abgelaufen.";
@@ -8902,6 +8906,24 @@ window.belksFispayKoppeln = async function(o){
      deshalb wird der Vermerk hier gesetzt, nicht nur uebernommen. */
   try { window.belksTseStandortSetzen(LOCATION_ID); } catch(eS){}
 
+  /* ═══ v605: DIE ALTE ANMELDUNG GEHÖRT ZUR ALTEN KOPPLUNG ═══
+     window.belksFiskal haelt den letzten Login-Befund und wurde beim
+     Koppeln nie angefasst. Nach dem Umkoppeln stand dort also noch
+     die alte SaleID - und aus ihr nimmt belksFispayBeleg die SaleID
+     fuer jeden Beleg (var saleId = z && z.saleId).
+
+     Morgen heisst das: neues Zertifikat fuer REG-00000011, aber
+     Belege unter REG-00000048 an die Produktions-API. FISPAY weist
+     das ab, und zwar still - jeder Beleg ein Ausfall, bis jemand
+     merkt, dass die Anmeldung noch die alte ist.
+
+     Auch die Anzeige log: TSE-Kennung BELKS-TEST-01, Zertifizierung
+     SANDBOX-NOT-CERTIFIED, obwohl produktiv gekoppelt.
+
+     Also hier verwerfen. Die Kasse meldet sich beim ersten Beleg von
+     selbst neu an und holt dabei die richtigen Angaben. */
+  try { if(window.belksFispayAbmelden) window.belksFispayAbmelden(); } catch(eA){}
+
   return {
     saleId: pr.SaleID || saleId,
     standort: LOCATION_ID,
@@ -9165,7 +9187,10 @@ function FispayLoginBox(props){
     /*#__PURE__*/React.createElement("button", { onClick:anmelden, disabled:laeuft,
       style:{ width:"100%", padding:9, borderRadius:9, border:"none", background:"#558b2f",
               color:"#fff", fontWeight:700, fontSize:13, opacity: laeuft ? 0.6 : 1 } },
-      laeuft ? "Meldet an …" : (befund ? "Erneut anmelden" : "Bei FISPAY anmelden")),
+      laeuft ? "Meldet an …"
+        : ((befund ? "Erneut anmelden" : "Bei FISPAY anmelden")
+           + ((window.belksUmgebung && window.belksUmgebung() === "produktion")
+              ? " (Produktion)" : " (Testumgebung)"))),
     befund && /*#__PURE__*/React.createElement("button", {
       onClick: function(){
         if(!window.confirm("Dieses Gerät bei FISPAY abmelden?\n\n"
@@ -33407,7 +33432,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v603"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v605"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
