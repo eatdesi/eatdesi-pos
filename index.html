@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v606</title>
+<title>eatDeSi POS v607</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -9374,11 +9374,24 @@ function FispayNeuKoppelnBox(props){
       + "Das ist zugleich der Weg, ein Gerät ganz abzumelden: danach einfach "
       + "keinen neuen Code eingeben. Soll es später wieder signieren, braucht "
       + "es einen frischen Kopplungscode aus dem FISPAY-Portal."),
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:11, color:"#5d4037", marginBottom:4, lineHeight:1.5 } },
+      "Bitte genau diesen Satz abtippen:"),
+    /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:13, fontWeight:800, letterSpacing:0.4, color:"#4e342e",
+              background:"#fff8e1", border:"1px dashed #ffb74d", borderRadius:6,
+              padding:"6px 8px", marginBottom:5, textAlign:"center",
+              userSelect:"all", WebkitUserSelect:"all" } }, satz),
     /*#__PURE__*/React.createElement("input", {
       value: text, onChange: function(ev){ setText(ev.target.value); },
       placeholder: satz, autoCapitalize:"characters", autoCorrect:"off", spellCheck:false,
       style:{ width:"100%", boxSizing:"border-box", padding:"6px 8px", fontSize:12,
               borderRadius:6, border:"1px solid " + (passt ? "#ef9a9a" : "#ffcc80") } }),
+    /* Steht etwas da, das nicht passt, soll die Kasse es sagen -
+       nicht den Knopf grau lassen und schweigen. */
+    (!passt && String(text).trim().length > 0) && /*#__PURE__*/React.createElement("div", {
+      style:{ fontSize:11, color:"#bf360c", marginTop:4, lineHeight:1.4, fontWeight:700 } },
+      "Der Satz stimmt noch nicht genau \u00FCberein \u2014 darum ist \u201ESchl\u00FCssel verwerfen\u201C grau."),
     /*#__PURE__*/React.createElement("div", {
       style:{ display:"flex", gap:6, marginTop:6 } },
       /*#__PURE__*/React.createElement("button", {
@@ -33435,7 +33448,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v606"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v607"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -38438,7 +38451,8 @@ function TSESetupView() {
          bekommt, glaubt keiner. Jetzt wird getrennt, was getrennt
          ist: was noch kommt, was geprueft werden muss, was liegen
          bleibt. */
-      _nachsig.gesamt > 0 ? R.createElement('div', { style:{ marginTop:10, padding:10, background:'#fff', borderRadius:8, fontSize:12, color:'#b71c1c', lineHeight:1.6, fontWeight:700 } },
+      _nachsig.gesamt > 0 ? R.createElement('div', { style:{ marginTop:10, padding:10, background:'#fff', borderRadius:8, fontSize:12, lineHeight:1.6, fontWeight:700,
+        color: (_nachsig.fremd === _nachsig.gesamt) ? '#616161' : '#b71c1c' } },
         (_nachsig.fremd === _nachsig.gesamt)
           ? (_nachsig.fremd + ' Beleg(e) stammen aus einer früheren Kopplung (andere Kasse oder Testumgebung). Sie gehen nicht an diese TSE — der Ausfallvermerk auf dem Bon gilt.')
           : [ _nachsig.sicher ? _nachsig.sicher + ' Beleg(e) werden nachsigniert.' : null,
