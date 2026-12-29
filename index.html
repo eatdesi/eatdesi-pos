@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v595</title>
+<title>eatDeSi POS v597</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8476,6 +8476,15 @@ function FispayKoppelnBox(props){
     vorschau
       ? /*#__PURE__*/React.createElement("div", null,
           /*#__PURE__*/React.createElement("div", {
+            style:{ background: vorschau.echt ? "#c62828" : "#ef6c00", color:"#fff",
+                    borderRadius:7, padding:"9px 10px", fontSize:13, fontWeight:800,
+                    textAlign:"center", lineHeight:1.4, marginBottom:5 } },
+            vorschau.kopf),
+          vorschau.achtung && /*#__PURE__*/React.createElement("div", {
+            style:{ background:"#fff3e0", border:"2px solid #ef6c00", borderRadius:7,
+                    padding:"8px 10px", fontSize:12, color:"#e65100", lineHeight:1.5,
+                    fontWeight:700, marginBottom:5 } }, "⚠️ " + vorschau.achtung),
+          /*#__PURE__*/React.createElement("div", {
             style:{ background:"#fff", border:"1px solid #c5e1a5", borderRadius:7, padding:"8px 10px",
                     fontSize:12, color:"#33691e", lineHeight:1.7, marginBottom:4 } },
             /*#__PURE__*/React.createElement("div", { style:{ fontWeight:700, marginBottom:3 } },
@@ -8744,12 +8753,40 @@ window.belksKoppelnVorschau = function(o){
   var fehler = belksSaleIdPruefen(o.saleId) || belksCodePruefen(o.code)
             || belksSeriennummerPruefen(o.seriennummer);
   if(fehler) return { ok:false, fehler:fehler };
-  var umg = (o.umgebung === "produktion") ? "Produktion (echtes Geld)" : "Testumgebung";
+  /* ═══ v596: DIE UMGEBUNG IST KEINE ZEILE UNTER ANDEREN ═══
+     Sie stand als erste von fuenf gleich aussehenden Zeilen da, und
+     die Maske faengt auf "test" an. Wer unter Zeitdruck die echte
+     SaleID und die echte Seriennummer eintippt und das Umschalten
+     vergisst, schickt beides an die Sandbox. Der Pairing-Code gilt
+     15 Minuten und ist dann verbrannt; die Seriennummer bindet
+     unveraenderlich. Von allen Fehlern an dieser Maske ist das der
+     einzige, der sich nicht zuruecknehmen laesst.
+
+     Darum: die Umgebung kommt aus der Liste heraus und bekommt
+     ihren eigenen, farbigen Kasten ueber der Vorschau. */
+  var echt = (o.umgebung === "produktion");
+  var sid = String(o.saleId).trim();
+
+  /* Unsere Sandbox-Kennung ist bekannt. Eine ANDERE SaleID mit
+     "Testumgebung" zu koppeln ist fast immer das Versehen von oben.
+     Eine Warnung, kein Riegel - es kann auch eine neue Sandbox-
+     Kennung sein, und die Kasse weiss nicht, welche FISPAY vergibt. */
+  var BEKANNTE_SANDBOX = "REG-00000048";
+  var achtung = null;
+  if (!echt && sid && sid !== BEKANNTE_SANDBOX) {
+    achtung = "Diese SaleID kennen wir nicht aus der Sandbox (dort war es "
+            + BEKANNTE_SANDBOX + "). Ist das eine Produktionskennung, muss oben "
+            + "\u201EProduktion\u201C stehen \u2014 sonst entsteht kein g\u00FCltiges "
+            + "Zertifikat und der Pairing-Code ist verbraucht.";
+  }
   return {
     ok: true,
+    echt: echt,
+    kopf: echt ? "PRODUKTION — echte Belege, echte Steuer"
+               : "TESTUMGEBUNG — hieraus entsteht KEIN gültiges Zertifikat",
+    achtung: achtung,
     zeilen: [
-      ["Umgebung", umg],
-      ["SaleID", String(o.saleId).trim()],
+      ["SaleID", sid],
       ["Seriennummer", String(o.seriennummer).trim() + " — bindet unveränderlich"],
       ["Pairing-Code", belksCodeNormal(o.code)],
       ["Kasse", "Belks AI POS, Belks Direktvertrieb GmbH"]
@@ -10631,6 +10668,16 @@ window.belksNachsigMerken = function(bestellung, grund, ungewiss){
     bonNr: bestellung.bonNr || null,
     zeit: new Date().toISOString(),
     grund: grund || "",
+    /* ═══ v597: ZU WELCHER KOPPLUNG GEHÖRT DIESER BELEG? ═══
+       Morgen werden Fritzlar und Bad Wildungen produktiv gekoppelt.
+       In dieser Warteschlange liegen dann noch Belege aus der
+       Sandbox - sieben, Stand 29.12. Sie tragen bisher nichts bei
+       sich, das sagt, unter welcher Kasse sie entstanden sind.
+       Wer nach dem Umkoppeln einen Versuch von Hand anstoesst,
+       schickt einen Testbeleg an die echte TSE, wo er als echter
+       Beleg signiert wuerde. Rueckgaengig macht das niemand. */
+    saleId: (window.belksFiskal && window.belksFiskal.saleId) || null,
+    umgebung: (window.belksUmgebung ? window.belksUmgebung() : null),
     /* ungewiss: es koennte schon etwas bei FISPAY liegen. Solche
        Belege werden NICHT von selbst nachsigniert. */
     ungewiss: !!ungewiss,
@@ -10746,6 +10793,30 @@ window.belksAusfallLage = function(){
   });
 };
 
+/* ═══ v597: GEHÖRT DIESER EINTRAG ZUR AKTUELLEN KOPPLUNG? ═══
+   Ein Beleg aus der Sandbox darf nach dem Produktivkoppeln nicht an
+   die echte TSE gehen, und ein Beleg aus Fritzlar nicht an die Kasse
+   von Bad Wildungen. Verglichen wird beides: SaleID und Umgebung.
+
+   Eintraege ohne Vermerk stammen aus der Zeit vor v597. Sie gelten
+   als fremd, nicht als eigen - bei etwas, das sich nicht
+   zuruecknehmen laesst, ist das die richtige Richtung. */
+window.belksNachsigGehoertHierher = function(e){
+  if (!e) return false;
+  var sid = (window.belksFiskal && window.belksFiskal.saleId) || null;
+  var umg = (window.belksUmgebung ? window.belksUmgebung() : null);
+  if (!e.saleId) return false;                 /* vor v597 angelegt */
+  if (sid && e.saleId !== sid) return false;
+  if (e.umgebung && umg && e.umgebung !== umg) return false;
+  return true;
+};
+
+/* Was liegt hier aus einer frueheren Kopplung? */
+window.belksNachsigFremd = function(){
+  var l = window.belksNachsigListe() || [];
+  return l.filter(function(e){ return !window.belksNachsigGehoertHierher(e); });
+};
+
 window.belksNachsigOffen = function(){
   var l = window.belksNachsigListe();
   return {
@@ -10753,7 +10824,9 @@ window.belksNachsigOffen = function(){
     sicher: l.filter(function(e){ return e && !e.ungewiss && !e.unheilbar; }).length,
     ungewiss: l.filter(function(e){ return e && e.ungewiss; }).length,
     /* v559: geht rechnerisch nicht auf - von selbst wird daraus nichts mehr. */
-    unheilbar: l.filter(function(e){ return e && e.unheilbar && !e.ungewiss; }).length
+    unheilbar: l.filter(function(e){ return e && e.unheilbar && !e.ungewiss; }).length,
+    /* v597: gehoert zu einer frueheren Kopplung - wird nicht gesendet */
+    fremd: l.filter(function(e){ return !window.belksNachsigGehoertHierher(e); }).length
   };
 };
 
@@ -10853,7 +10926,14 @@ window.belksNachsigArbeitenRoh = async function(){
   /* v559: unheilbar = der Beleg geht rechnerisch nicht auf und hat
      die Kasse nie verlassen. Er bleibt in der Liste und sichtbar,
      aber kein Arbeiter versucht es noch einmal. */
-  var dran = l.filter(function(e){ return e && !e.ungewiss && !e.unheilbar; });
+  /* v597: Nur was zu DIESER Kopplung gehoert. Ein Eintrag ohne
+     Vermerk stammt aus der Zeit vor v597 und bleibt ebenfalls liegen:
+     bei einem Beleg, der in die echte TSE geschrieben wuerde, ist
+     Nichtstun die richtige Vorgabe. Was liegenbleibt, verschwindet
+     nicht - es wird unten gezaehlt und angezeigt. */
+  var dran = l.filter(function(e){
+    return e && !e.ungewiss && !e.unheilbar && window.belksNachsigGehoertHierher(e);
+  });
   if(!dran.length) return { getan: 0, offen: l.length };
 
   if(!(window.belksFiskal && window.belksFiskal.saleId)){
@@ -33235,7 +33315,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v595"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v597"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -38238,7 +38318,9 @@ function TSESetupView() {
       _nachsig.gesamt > 0 ? R.createElement('div', { style:{ marginTop:10, padding:10, background:'#fff', borderRadius:8, fontSize:12, color:'#b71c1c', lineHeight:1.6, fontWeight:700 } },
         [ _nachsig.sicher ? _nachsig.sicher + ' Beleg(e) werden nachsigniert.' : null,
           _nachsig.ungewiss ? _nachsig.ungewiss + ' müssen geprüft werden — bei FISPAY könnte schon etwas liegen.' : null,
-          _nachsig.unheilbar ? _nachsig.unheilbar + ' gehen rechnerisch nicht auf und werden nicht mehr versucht — der Ausfallvermerk auf dem Bon gilt.' : null
+          _nachsig.unheilbar ? _nachsig.unheilbar + ' gehen rechnerisch nicht auf und werden nicht mehr versucht — der Ausfallvermerk auf dem Bon gilt.' : null,
+          /* v597: Eine stille Sperre ist so irrefuehrend wie keine. */
+          _nachsig.fremd ? _nachsig.fremd + ' stammen aus einer früheren Kopplung (andere Kasse oder Testumgebung) und werden nicht an diese TSE geschickt.' : null
         ].filter(Boolean).join(' ')
       ) : null,
       !echteTse ? R.createElement('div', { style:{ marginTop:10, padding:10, background:'#fff', borderRadius:8, fontSize:12, color:'#c62828', lineHeight:1.6 } },
