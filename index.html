@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v607</title>
+<title>eatDeSi POS v609</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -8052,6 +8052,78 @@ window.belksTagKey = belksTagKey;
    Statt das jeden Abend im Kopf zu rechnen, steht die Summe jetzt auf
    dem Z-Bon und auf dem Bildschirm. Eine Rechnung fuer beide, damit
    Papier und Anzeige nicht auseinanderlaufen koennen. */
+/* ═══ v608: STIMMT DIE KASSE MIT DER TSE ÜBEREIN? TAG FÜR TAG ═══
+   Die Abstimmung unten rechnet einen Tag aus Zahlen, die ihr jemand
+   gibt. Gefragt war etwas anderes: über die letzten Tage nachsehen,
+   ob zu jeder Bestellung auch eine Signatur liegt - und wo nicht,
+   welche es sind.
+
+   Die oertliche Mitschrift taugt dafuer nicht mehr: sie wurde am
+   27.12. mit dem WebView-Speicher geraeumt und faengt bei 13 Belegen
+   an. Die Bestellungen selbst stehen vollstaendig in eatdesi_orders,
+   jede mit ihrem tse-Feld. Das ist die Quelle.
+
+   Rein rechnend, ohne Netz und ohne Anzeige - so laesst sie sich
+   pruefen (siehe test_v608_tagespruefung.js). */
+window.belksTagespruefung = function(zeilen, o){
+  o = o || {};
+  var tage = {};
+  var r2 = function(x){ return Math.round(x * 100) / 100; };
+
+  (Array.isArray(zeilen) ? zeilen : []).forEach(function(r){
+    if (!r || r.bon_nr == null) return;
+    var iso = (typeof window.belksTagKey === "function" && r.created_at)
+            ? window.belksTagKey(new Date(r.created_at))
+            : String(r.created_at || "").slice(0, 10);
+    if (!iso) return;
+    if (o.vonIso && iso < o.vonIso) return;
+    if (o.bisIso && iso > o.bisIso) return;
+
+    var t = tage[iso] || (tage[iso] = {
+      tag: iso, bestellungen: 0, summe: 0,
+      signiert: 0, summeSigniert: 0,
+      storniert: 0, ausfall: 0, ohne: 0, ohneBons: []
+    });
+
+    /* Ein Storno gehoert nicht in die Summe und braucht keine
+       Signatur - er ist ein eigener Vorgang. */
+    if (r.storniert) { t.storniert++; return; }
+
+    var betrag = parseFloat(r.total) || 0;
+    t.bestellungen++;
+    t.summe += betrag;
+
+    var tse = null;
+    try { tse = r.tse ? (typeof r.tse === "string" ? JSON.parse(r.tse) : r.tse) : null; }
+    catch(e){ tse = null; }
+
+    if (window.belksHatEchteSignatur && window.belksHatEchteSignatur(tse)) {
+      t.signiert++;
+      t.summeSigniert += betrag;
+    } else if (tse && tse.tseAusfall) {
+      /* Mit Ausfallvermerk gedruckt - dokumentiert, nicht vergessen. */
+      t.ausfall++;
+      t.ohneBons.push(String(r.bon_nr));
+    } else {
+      t.ohne++;
+      t.ohneBons.push(String(r.bon_nr));
+    }
+  });
+
+  return Object.keys(tage).sort().map(function(k){
+    var t = tage[k];
+    t.summe = r2(t.summe);
+    t.summeSigniert = r2(t.summeSigniert);
+    t.differenz = r2(t.summe - t.summeSigniert);
+    /* Sauber heisst: jede gebuchte Bestellung traegt eine Signatur.
+       Ein dokumentierter Ausfall ist nicht sauber, aber auch kein
+       Versaeumnis - er wird getrennt gezaehlt. */
+    t.sauber = (t.ohne === 0 && t.ausfall === 0 && t.differenz === 0);
+    if (t.ohneBons.length > 12) t.ohneBons = t.ohneBons.slice(0, 12);
+    return t;
+  });
+};
+
 window.belksTseAbstimmung = function(umsatz, trinkgeld, gutscheinVerkauf){
   var z = function(x){ var n = Number(x); return isFinite(n) ? n : 0; };
   var u = z(umsatz), t = z(trinkgeld), g = z(gutscheinVerkauf);
@@ -8082,6 +8154,46 @@ window.belksAbschlussTage = function(){
     return Array.isArray(a) ? a : [];
   } catch(e){ return []; }
 };
+/* ═══ v609: ABGESCHLOSSENE TAGE SIND NICHT WEG, NUR WOANDERS ═══
+   Der Abgleich raeumt Belege geschlossener Tage aus der laufenden
+   Kasse und legt sie ins Archiv (v582) - sonst stuenden sie am
+   naechsten Morgen wieder als offen da. Richtig fuer den Betrieb.
+
+   Die Bestellliste las aber nur die laufende Kasse. Also zeigte sie
+   am 29.12. fuer "Gestern" null Bestellungen und 0,00 EUR, obwohl
+   der 28.12. elf Bestellungen und 299,90 EUR hatte. Die Belege lagen
+   die ganze Zeit im Archiv.
+
+   Hier werden beide Quellen zusammengefuehrt. Rein rechnend, damit
+   es sich pruefen laesst. */
+window.belksMitArchiv = function(laufend, o){
+  o = o || {};
+  var liste = Array.isArray(laufend) ? laufend.slice() : [];
+  var kenne = {};
+  liste.forEach(function(x){ if (x && x.bonNr != null) kenne[String(x.bonNr)] = 1; });
+
+  var arch = o.archiv;
+  if (!arch) {
+    try { arch = JSON.parse(localStorage.getItem('eatdesi_archive') || '[]') || []; }
+    catch(e){ arch = []; }
+  }
+  if (!Array.isArray(arch)) return liste;
+
+  arch.forEach(function(eintrag){
+    if (!eintrag || !Array.isArray(eintrag.orders)) return;
+    eintrag.orders.forEach(function(b){
+      if (!b || b.bonNr == null) return;
+      /* Ein Beleg, der schon in der laufenden Kasse steht, darf nicht
+         ein zweites Mal in die Liste - sonst zaehlt der Bericht ihn
+         doppelt. */
+      if (kenne[String(b.bonNr)]) return;
+      kenne[String(b.bonNr)] = 1;
+      liste.push(b);
+    });
+  });
+  return liste;
+};
+
 window.belksTagIstZu = function(iso){
   if (!iso) return false;
   return window.belksAbschlussTage().indexOf(String(iso)) >= 0;
@@ -24573,7 +24685,13 @@ function OrderListView({
     .filter(x => x && x.art !== 'artikel' && x.bonNr)
     .map(x => String(x.bonNr)));
 
-  const filtered = completedOrders.filter(o => {
+  /* v609: Geschlossene Tage liegen im Archiv, nicht mehr in der
+     laufenden Kasse. Fuer eine Liste, die auch nach hinten schaut,
+     gehoeren beide Quellen zusammen. */
+  const _alleBelege = (window.belksMitArchiv
+    ? window.belksMitArchiv(completedOrders, {})
+    : completedOrders);
+  const filtered = _alleBelege.filter(o => {
     if (isPendingOnline(o)) return false; // wartet auf Annahme -> nur in Online-Bestellungen
     if (typeof o.note === 'string' && o.note.indexOf('[ABGELEHNT]') !== -1) return false; // abgelehnt -> ausblenden
     if (o.stornoVorZahlung && stornoNummern.has(String(o.bonNr))) return false;   // v441
@@ -33448,7 +33566,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v607"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v609"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -38534,6 +38652,42 @@ function TSESetupView() {
          nennen, was keines ist, ist schlimmer als gar kein Knopf.
          Die Liste selbst bleibt - sie ist nuetzlich zum Nachsehen
          und fuer den Steuerberater. Sie heisst jetzt, was sie ist. */
+      /* ═══ v608: DIE KONTROLLE ÜBER MEHRERE TAGE ═══
+         Die oertliche Mitschrift wurde am 27.12. mit dem Speicher
+         geraeumt; die Bestellungen stehen vollstaendig in der Cloud.
+         Also von dort lesen und Tag fuer Tag vergleichen. */
+      R.createElement('div', { style:{ fontWeight:700, marginBottom:6, fontSize:14 } }, 'Kasse ↔ TSE, Tag für Tag'),
+      R.createElement('div', { style:{ fontSize:12, color:'#666', lineHeight:1.5, marginBottom:8 } },
+        'Holt die Bestellungen aus der Cloud und sieht nach, ob zu jeder eine TSE-Signatur liegt. Deckt auch die Tage ab, die in der örtlichen Mitschrift fehlen.'),
+      R.createElement('button', {
+        style:{ width:'100%', padding:10, borderRadius:9, border:'1px solid #1565c0',
+                background:'#e3f2fd', color:'#0d47a1', fontWeight:700, fontSize:13, marginBottom:10 },
+        onClick: async function(){
+          try {
+            var zeilen = await pullOrdersFromSupabase(false);
+            var liste = window.belksTagespruefung(zeilen, {});
+            if (!liste.length) { window.alert('Keine Bestellungen gefunden.'); return; }
+            var txt = liste.slice(-10).map(function(t){
+              var k = t.sauber ? '\u2705' : (t.ohne ? '\u274C' : '\u26A0\uFE0F');
+              var z = k + ' ' + belksTagDe(t.tag) + '  ' + t.bestellungen + ' Best., '
+                    + t.summe.toFixed(2) + ' \u20AC'
+                    + '\n     signiert: ' + t.signiert;
+              if (t.ausfall) z += ', Ausfallvermerk: ' + t.ausfall;
+              if (t.ohne)    z += ', OHNE: ' + t.ohne;
+              if (t.storniert) z += ', storniert: ' + t.storniert;
+              if (t.differenz) z += '\n     Differenz: ' + t.differenz.toFixed(2) + ' \u20AC';
+              if (t.ohneBons.length) z += '\n     ' + t.ohneBons.join(', ');
+              return z;
+            }).join('\n\n');
+            window.alert('Kasse \u2194 TSE\n\n' + txt
+              + '\n\n\u2705 jede Bestellung signiert'
+              + '\n\u26A0\uFE0F mit Ausfallvermerk gedruckt (dokumentiert)'
+              + '\n\u274C ohne Signatur und ohne Vermerk');
+          } catch(e){
+            window.alert('Konnte nicht pr\u00FCfen: ' + ((e && e.message) || e));
+          }
+        }
+      }, '🔍 Letzte 10 Tage prüfen'),
       R.createElement('div', { style:{ fontWeight:700, marginBottom:6, fontSize:14 } }, 'Belegliste als CSV (örtliche Mitschrift)'),
       R.createElement('div', { style:{ fontSize:13, color:'#555', marginBottom:12, lineHeight:1.6 } },
         'Alle Belege dieses Geräts mit ihren TSE-Angaben — zum Nachsehen und für den Steuerberater. '
