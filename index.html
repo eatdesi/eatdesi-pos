@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v601</title>
+<title>eatDeSi POS v602</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -9166,6 +9166,19 @@ function FispayLoginBox(props){
       style:{ width:"100%", padding:9, borderRadius:9, border:"none", background:"#558b2f",
               color:"#fff", fontWeight:700, fontSize:13, opacity: laeuft ? 0.6 : 1 } },
       laeuft ? "Meldet an …" : (befund ? "Erneut anmelden" : "Bei FISPAY anmelden")),
+    befund && /*#__PURE__*/React.createElement("button", {
+      onClick: function(){
+        if(!window.confirm("Die Sitzung bei FISPAY beenden?\n\n"
+          + "Der Schlüssel dieser Kasse bleibt — es wird nur die Anmeldung vergessen. "
+          + "Beim nächsten Beleg meldet sich die Kasse von selbst wieder an, "
+          + "solange der Schalter oben an ist.")) return;
+        if(window.belksFispayAbmelden) window.belksFispayAbmelden();
+        setBefund(null);
+        if(props && props.fertig) props.fertig();
+      }, disabled: laeuft,
+      style:{ width:"100%", padding:8, borderRadius:9, marginTop:5, fontSize:12.5,
+              border:"1px solid #cfd8dc", background:"#fff", color:"#546e7a", fontWeight:700 } },
+      "Abmelden (Schlüssel bleibt)"),
     fehler && /*#__PURE__*/React.createElement("div", {
       style:{ background:"#ffebee", border:"1px solid #ef9a9a", borderRadius:7, padding:"7px 9px",
               fontSize:12, color:"#b71c1c", lineHeight:1.5, marginTop:6 } }, fehler),
@@ -10630,6 +10643,27 @@ window.belksFispaySaleId = async function(){
   return belksCnZuSaleId(z.zertifikatCn);
 };
 
+/* ═══ v602: ABMELDEN, OHNE DEN SCHLÜSSEL WEGZUWERFEN ═══
+   Es gab nur zwei Stufen: den Schalter (signiert nicht mehr, bleibt
+   aber angemeldet) und "Abmelden / neu koppeln" (Schlüssel weg,
+   zurück nur mit neuem Code). Dazwischen fehlte die Stufe, die man
+   im Alltag braucht: die Sitzung beenden.
+
+   Denn window.belksFiskal haelt den letzten Login-Befund fest und
+   verfaellt nie. Also stand auf dem Schirm weiter "FISPAY
+   angemeldet", obwohl der Schalter aus war und nichts mehr lief.
+
+   Die Abmeldung ist oertlich: die Kasse vergisst ihre Sitzung. Bei
+   FISPAY laeuft sie von selbst aus, und eine neue Anmeldung ersetzt
+   die alte ohnehin. Es wird also nichts gesendet - was hier steht,
+   ist die ganze Wirkung. */
+window.belksFispayAbmelden = function(){
+  var vorher = (window.belksFiskal && window.belksFiskal.saleId) || null;
+  window.belksFiskal = null;
+  try { console.log('FISPAY: Sitzung beendet' + (vorher ? ' (' + vorher + ')' : '')); } catch(e){}
+  return { getan:true, war: vorher };
+};
+
 window.belksAnmeldenBeiBedarf = function(o){
   o = o || {};
   var z = window.belksFiskal;
@@ -12085,6 +12119,11 @@ function FispaySchalterBox(props){
   function um(){
     var neu = !an;
     window.belksFispaySignierenSetzen(neu);
+    /* v602: Wer nicht signiert, braucht keine Sitzung. Ausschalten
+       beendet sie gleich mit - sonst stuende weiter "angemeldet"
+       da, obwohl nichts mehr laeuft. Beim Einschalten passiert
+       nichts: die Anmeldung kommt beim ersten Beleg von selbst. */
+    if(!neu && window.belksFispayAbmelden) window.belksFispayAbmelden();
     setAn(neu);
     if(props && props.geaendert) props.geaendert(neu);
   }
@@ -33363,7 +33402,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v601"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v602"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -38291,9 +38330,12 @@ function TSESetupView() {
   var _angemeldet = !!(_fiskal && _fiskal.saleId);
   var _nachsig = (window.belksNachsigOffen && window.belksNachsigOffen()) || { gesamt:0, sicher:0, ungewiss:0 };
   var echteTse = _schalterAn && _angemeldet && !!_fiskal.profilAktiv;
+  var _gekoppelt = !!(window.belksSaleIdHier && window.belksSaleIdHier());
   var lageText = echteTse ? 'FISPAY Cloud-TSE AKTIV'
     : (_angemeldet ? 'FISPAY angemeldet — Schalter für dieses Gerät ist aus'
-    : (_schalterAn ? 'FISPAY eingeschaltet, aber nicht angemeldet' : 'Lokaler Modus (Notbetrieb)'));
+    : (_schalterAn ? 'FISPAY eingeschaltet, aber nicht angemeldet'
+    : (_gekoppelt ? 'FISPAY gekoppelt — Schalter für dieses Gerät ist aus'
+    : 'Lokaler Modus (Notbetrieb)')));
 
   // DSFinV-K (vereinfacht): Export aller signierten Transaktionen als CSV
   var exportDSFinVK = function(){
