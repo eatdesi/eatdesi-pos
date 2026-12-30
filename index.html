@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v612</title>
+<title>eatDeSi POS v613</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -33703,7 +33703,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v612"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v613"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -37382,6 +37382,31 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
   /*#__PURE__*/React.createElement("div", {
     style: { marginTop: 4, fontSize: 11, color: "#bbb", fontWeight: 700, letterSpacing: .3 }
   }, (String(document.title).match(/v\d+/) || ["?"])[0])),
+  /* ═══ v613: EIN KNOPF, DER NICHT ERST FRAGT ═══
+     Am 30.12. kam v610, v611 und v612 nicht auf das Geraet. Der Grund
+     war eine Schlinge: der Service Worker liefert die gespeicherte
+     Fassung aus - auch an die Versionspruefung. Die fragt "was liegt
+     auf dem Server?", bekommt vom eigenen Speicher die ALTE Nummer,
+     findet keinen Unterschied und schweigt. Also erscheint nie die
+     Rueckfrage, also wird der Speicher nie geleert, also bleibt die
+     alte Fassung. Fuenf Stunden lang sah es aus, als sei die Datei
+     kaputt.
+     Der Fehler war, das Leeren des Speichers an eine Feststellung zu
+     haengen, die ihrerseits aus dem Speicher kommt. Dieser Knopf
+     haengt an nichts: er leert und laedt, ohne irgendetwas zu
+     vergleichen. */
+  /*#__PURE__*/React.createElement("button", {
+    onClick: function(){
+      if (!window.confirm('Programm neu laden und den Zwischenspeicher leeren?\n\n'
+          + 'Das holt die Datei frisch vom Server, ohne auf Versionsnummern zu schauen.\n\n'
+          + 'Deine Kassendaten bleiben unber\u00FChrt \u2014 offene Tische, Einstellungen '
+          + 'und die TSE liegen woanders und werden nicht angefasst.')) return;
+      try { window.belksNeuLaden(); } catch(e){ try{ location.reload(); }catch(_e){} }
+    },
+    style: { marginTop: 8, width: "100%", padding: "8px 0", borderRadius: 8,
+      border: "2px solid #1565c0", background: "#e3f2fd", color: "#1565c0",
+      cursor: "pointer", fontFamily: "inherit", fontWeight: 700, fontSize: 12 }
+  }, "\uD83D\uDD04 Programm neu laden (Speicher leeren)"),
   loggedInUser && /*#__PURE__*/React.createElement("button", {
     onClick:()=>{
       try{ localStorage.setItem('eatdesi_full_logout','1'); }catch(e){}
