@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v609</title>
+<title>eatDeSi POS v610</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -14136,6 +14136,35 @@ const BTPrint = {
 // ONLINE-BESTELLUNG STATUS-HELPER
 // Website schickt note mit Marker: "[NEU]" = wartet auf Annahme, "[OK:30]" = angenommen, prep 30 Min.
 function isWebOrder(o){ return o && (o.source === 'WEBSHOP' || o.source === 'WEBSITE'); }
+
+/* ═══ v610: WAS DER GAST GESCHRIEBEN HAT, GEHÖRT IN DIE KÜCHE ═══
+   Die Website legt Bestellweg, Wunschzeit und die Notiz des Gastes
+   gemeinsam in order.note ab, getrennt durch " · ". Seit v471 steht
+   das auf dem KUNDENbeleg - die Kueche sah davon nichts.
+
+   Am 30.12. kam eine Abholung mit Wunschzeit herein: auf dem
+   Kuechenschirm stand nur "WEBSHOP ... Abholung, 11min". Wann der
+   Gast kommen will und was er angemerkt hat, stand nirgends.
+
+   Hier wird die Notiz einmal zerlegt, damit Schirm und Bon dasselbe
+   zeigen. Interne Marken ([NEU], [OK:20]) und die E-Mail-Adresse
+   bleiben weg - die helfen in der Kueche nicht. */
+window.belksGastHinweis = function(note){
+  var roh = String(note || '')
+    .replace(/\[[A-Z]+(:[^\]]*)?\]/g, '')
+    .split(' \u00b7 ')
+    .map(function(x){ return x.trim(); })
+    .filter(function(x){ return x && x.indexOf('\u2709') !== 0; });
+
+  var zeit = null, rest = [];
+  roh.forEach(function(x){
+    /* Die Wunschzeit traegt immer die Uhr. Steht sie da, ist sie das
+       Wichtigste auf der Karte - danach richtet sich die Kueche. */
+    if (!zeit && x.indexOf('\u23F0') === 0) { zeit = x.replace(/^\u23F0\s*/, '').trim(); return; }
+    rest.push(x);
+  });
+  return { zeit: zeit, text: rest.join(' \u00b7 ') };
+};
 // WICHTIG: [NEU]-Marker reicht — source kann durch Sync/Retry verloren gehen.
 // Nur die Website schreibt jemals "[NEU]" ins note-Feld.
 function isPendingOnline(o){ return o && typeof o.note === 'string' && o.note.indexOf('[NEU]') !== -1; }
@@ -23357,7 +23386,21 @@ function KitchenView({
         color: C.blue,
         marginTop: 2
       }
-    }, "\uD83D\uDCDD ", item.kitchenNote)))), /*#__PURE__*/React.createElement("div", {
+    }, "\uD83D\uDCDD ", item.kitchenNote)))),
+    (function(){
+      var h = window.belksGastHinweis ? window.belksGastHinweis(order.note) : null;
+      if (!h || (!h.zeit && !h.text)) return null;
+      return /*#__PURE__*/React.createElement("div", {
+        style: { marginTop: 6, padding: "7px 9px", borderRadius: 8,
+                 background: "#fff8e1", border: "1px solid #ffca28" } },
+        h.zeit ? /*#__PURE__*/React.createElement("div", {
+          style: { fontWeight: 800, fontSize: 15, color: "#e65100" } },
+          "\u23F0 ", h.zeit) : null,
+        h.text ? /*#__PURE__*/React.createElement("div", {
+          style: { fontSize: 13, color: "#4e342e", marginTop: h.zeit ? 3 : 0,
+                   lineHeight: 1.4 } },
+          "\uD83D\uDCAC ", h.text) : null);
+    })(), /*#__PURE__*/React.createElement("div", {
       style: { padding: "0 14px 14px" }
     },
     // WhatsApp notification for Takeaway orders
@@ -33566,7 +33609,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v609"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v610"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
