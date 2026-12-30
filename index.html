@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v610</title>
+<title>eatDeSi POS v611</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -14255,6 +14255,42 @@ window.belksTaTitel = function(tid){
   return 'Takeaway' + (n ? (' #' + n) : ' \u00B7 Entwurf');
 };
 
+/* v611: EIN TISCH MUSS NICHT NUMMERIERT SEIN
+   In Fritzlar gibt es einen Tisch "Abholung". Auf dem Schirm stand
+   "TAbholung", und beim Antippen wurde die Kasse weiss - oben und in
+   der Mitte nur noch "NaN".
+   Zwei Fehler, beide in derselben Zeile der Startseite:
+     openTable(parseInt(tid))   ->  parseInt("Abholung") ist NaN
+     "T" + tid                  ->  "TAbholung"
+   Das NaN wanderte dann in activeTable. Und NaN ist falsy, also brach
+        view === "order" && activeTable && <OrderView>
+   ab und gab NaN zurueck - React druckt eine Zahl als Text, auch NaN.
+   Darum zweimal "NaN" und keine Bestellansicht.
+   Dieselbe Falle haette ein Tisch mit der Nummer 0 gestellt.
+   Ab jetzt: die Kennung bleibt, wie sie ist (Zahl bleibt Zahl, Name
+   bleibt Name), und die Wachen fragen nach "nichts da", nicht nach
+   "falsy". */
+window.belksTischId = function(tid){
+  if (tid === null || tid === undefined) return tid;
+  var s = String(tid);
+  /* Nur eine reine Zahl wird eine Zahl - damit Tisch 11 bleibt, was er
+     war. "Abholung" und "11a" bleiben Text. */
+  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  return tid;
+};
+
+window.belksTischKurz = function(tid){
+  var s = String(tid === null || tid === undefined ? '' : tid);
+  if (s === '') return '\u2014';
+  return /^\d+$/.test(s) ? ('T' + s) : s;
+};
+
+/* Eine Tischkennung ist "da", wenn sie nicht leer ist - 0 ist da. */
+window.belksTischDa = function(tid){
+  return tid !== null && tid !== undefined && String(tid) !== ''
+      && !(typeof tid === 'number' && isNaN(tid));
+};
+
 /* v510: "ENTWURF" GEHOERT NICHT AUF DEN GASTBELEG
    Auf der Zwischenrechnung stand in der Tisch-Zeile "Takeaway \u00B7 Entwurf".
    "Entwurf" ist ein INNERER Zustand: die Bestellung ist noch nicht an die
@@ -21771,7 +21807,7 @@ function TableView({
       }
     }, /*#__PURE__*/React.createElement("div", {
       style: { fontSize: 11, fontWeight: 700, color: gesendet ? C.green : has ? C.pink : "#888" }
-    }, "T", t.id), tableRes.length > 0 && !has && /*#__PURE__*/React.createElement("div", { style: { fontSize: 8, color: C.orange, fontWeight: 700, marginTop: 1, lineHeight: 1.1 } },
+    }, window.belksTischKurz(t.id)), tableRes.length > 0 && !has && /*#__PURE__*/React.createElement("div", {   /* v611 */ style: { fontSize: 8, color: C.orange, fontWeight: 700, marginTop: 1, lineHeight: 1.1 } },
       "📅 ", tableRes[0].time
     ), has ? /*#__PURE__*/React.createElement(React.Fragment, null,
       /*#__PURE__*/React.createElement("div", { style: { color: gesendet ? C.green : C.pink, fontSize: 10, fontWeight: 700, marginTop: 3 } }, fmt(total)),
@@ -33609,7 +33645,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v610"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v611"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -33740,10 +33776,10 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
           const order = tableOrders[tid];
           return React.createElement("div", {
             key: tid,
-            onClick: () => openTable(parseInt(tid)),
+            onClick: () => openTable(window.belksTischId(tid)),   /* v611 */
             style:{ background:"#fff5f0", border:"2px solid #C84B31", borderRadius:12, padding:"10px 14px", cursor:"pointer", minWidth:80, textAlign:"center" }
           },
-            React.createElement("div", { style:{ fontWeight:700, color:"#C84B31", fontSize:14 } }, "T" + tid),
+            React.createElement("div", { style:{ fontWeight:700, color:"#C84B31", fontSize:14 } }, window.belksTischKurz(tid)),   /* v611 */
             React.createElement("div", { style:{ fontSize:12, color:"#888", marginTop:2 } }, (order?.items||[]).length + " Pos.")
           );
         })
@@ -37342,7 +37378,7 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
       marginLeft: 6,
       opacity: .8
     }
-  }, "POS")), view === "order" && activeTable && /*#__PURE__*/React.createElement("span", {
+  }, "POS")), view === "order" && window.belksTischDa(activeTable) && /*#__PURE__*/React.createElement("span", {   /* v611 */
     style: {
       color: "#fff",
       fontSize: 13,
@@ -37955,7 +37991,7 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
     reservations: reservations,
     onAlleSpeichern: belksAlleSpeichern,   /* v574 */
     sammelStand: sammelStand
-  }), view === "order" && activeTable && /*#__PURE__*/React.createElement(OrderView, {
+  }), view === "order" && window.belksTischDa(activeTable) && /*#__PURE__*/React.createElement(OrderView, {   /* v611 */
     tableId: activeTable,
     isTakeaway: isTakeaway,
     order: getCurrentOrder(),
