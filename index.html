@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v611</title>
+<title>eatDeSi POS v612</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -14289,6 +14289,64 @@ window.belksTischKurz = function(tid){
 window.belksTischDa = function(tid){
   return tid !== null && tid !== undefined && String(tid) !== ''
       && !(typeof tid === 'number' && isNaN(tid));
+};
+
+/* ═══ v612: EINE PRUEFUNG, DIE SCHWEIGT, IST KEINE PRUEFUNG ═══
+   Am 30.12. lief auf dem Geraet v609, obwohl laengst eine neuere Datei
+   hochgeladen war. Abdullah tippte auf Aktualisieren - und es passierte
+   nichts. Nicht, weil die Pruefung fehlte, sondern weil sie bei
+   Gleichstand kommentarlos zurueckkam:
+        if (!neu || neu === jetzt) return;
+   Er konnte also nicht unterscheiden zwischen
+     - der Server hat wirklich nichts Neues,
+     - GitHub liefert noch die alte Datei (der Verteiler haelt sie
+       ein paar Minuten fest),
+     - das Geraet holt die Datei aus dem eigenen Zwischenspeicher,
+     - die Pruefung ist gar nicht erst gelaufen.
+   Vier sehr verschiedene Lagen, eine einzige stumme Antwort.
+   Und schlimmer: lag die alte Fassung fest, gab es von der Maske aus
+   KEINEN Weg mehr, das Neuladen zu erzwingen. Ab jetzt sagt die Kasse
+   jedes Mal, was sie gefunden hat, und bietet immer an, trotzdem neu
+   zu laden. */
+window.belksVersionsBefund = function(html, titel){
+  var b = { hier: null, server: null, lage: 'unlesbar' };
+  var mh = String(titel == null ? '' : titel).match(/v(\d+)/);
+  b.hier = mh ? ('v' + mh[1]) : null;
+  var ms = String(html == null ? '' : html).match(/<title>[^<]*?v(\d+)<\/title>/);
+  b.server = ms ? ('v' + ms[1]) : null;
+  if (!b.server || !b.hier) return b;
+  var zs = parseInt(b.server.slice(1), 10), zh = parseInt(b.hier.slice(1), 10);
+  /* Aelter heisst: das Geraet hat etwas Neueres als der Server. Das ist
+     keine Kleinigkeit - dann wurde die Datei auf GitHub ueberschrieben
+     oder der Verteiler liefert noch eine alte. Es als "gleich"
+     abzutun, waere genau wieder das Schweigen von vorher. */
+  b.lage = zs > zh ? 'neuer' : (zs < zh ? 'aelter' : 'gleich');
+  return b;
+};
+
+/* Was der Mensch zu lesen bekommt. Getrennt vom Holen, damit die
+   Testreihe jeden Satz pruefen kann, ohne ins Netz zu gehen. */
+window.belksVersionsText = function(b){
+  if (!b || b.lage === 'unlesbar') {
+    return 'Die Fassung auf dem Server war nicht lesbar.\n\n'
+      + 'Hier l\u00E4uft ' + ((b && b.hier) || 'eine unbekannte Fassung') + '.\n\n'
+      + 'Trotzdem neu laden?';
+  }
+  if (b.lage === 'neuer') {
+    return 'Neue Fassung ' + b.server + ' verf\u00FCgbar (hier l\u00E4uft ' + b.hier + ').\n\n'
+      + 'Jetzt laden? Offene Tische bleiben erhalten.';
+  }
+  if (b.lage === 'aelter') {
+    return 'Achtung: auf dem Server liegt ' + b.server + ', hier l\u00E4uft ' + b.hier + ' \u2014 '
+      + 'also etwas NEUERES als auf dem Server.\n\n'
+      + 'Das passiert, wenn eine \u00E4ltere Datei hochgeladen wurde oder GitHub '
+      + 'noch die alte ausliefert.\n\n'
+      + 'Trotzdem neu laden? Du bekommst dann ' + b.server + '.';
+  }
+  return 'Hier l\u00E4uft ' + b.hier + ', und auf dem Server liegt ebenfalls ' + b.server + '.\n\n'
+    + 'Hast du gerade eine neuere Datei hochgeladen, ist sie noch nicht angekommen: '
+    + 'GitHub braucht meist 1\u20132 Minuten, und manchmal h\u00E4lt das Ger\u00E4t die alte Datei fest.\n\n'
+    + 'Trotzdem neu laden?';
 };
 
 /* v510: "ENTWURF" GEHOERT NICHT AUF DEN GASTBELEG
@@ -33645,7 +33703,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v611"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v612"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -37768,19 +37826,27 @@ setCustomers(p => p.map((c,i) => i===cIdx ? {...c, points:(c.points||0)+pts, gea
               fetch(location.pathname + '?v=' + Date.now(), { cache: 'no-store' })
                 .then(function(r){ return r.text(); })
                 .then(function(html){
-                  var m = String(html).match(/<title>[^<]*?(v\d+)<\/title>/);
-                  var neu = m ? m[1] : null;
-                  var jetzt = (String(document.title).match(/(v\d+)/) || [])[1] || '?';
-                  if (!neu || neu === jetzt) return;
-                  if (window.confirm('Neue Version ' + neu + ' verf\u00fcgbar (hier l\u00e4uft ' + jetzt + ').\n\n'
-                      + 'Jetzt laden? Offene Tische bleiben erhalten.')) {
+                  /* v612: Jede Lage bekommt ihren Satz, und in jeder Lage
+                     laesst sich das Neuladen erzwingen. */
+                  var _b = window.belksVersionsBefund(html, document.title);
+                  if (window.confirm(window.belksVersionsText(_b))) {
                     /* v514: NICHT location.reload() - das holte die Datei
                        aus dem Zwischenspeicher des Service Workers und
                        lud damit genau die alte Fassung wieder. */
                     window.belksNeuLaden();
                   }
                 })
-                .catch(function(e){ try{ console.warn('Versionspruefung:', e && e.message); }catch(_e){} });
+                .catch(function(e){
+                  /* v612: Auch ein misslungener Griff ins Netz wird gesagt.
+                     Vorher verschwand er in der Konsole, die auf dem
+                     Tablet niemand sieht. */
+                  var _m = (e && e.message) || String(e);
+                  try{ console.warn('Versionspruefung:', _m); }catch(_e){}
+                  try {
+                    if (window.confirm('Die Fassung auf dem Server war nicht erreichbar.\n\n'
+                        + '(' + _m + ')\n\nTrotzdem neu laden?')) window.belksNeuLaden();
+                  } catch(_e2){}
+                });
             } catch(e){}
           };
           /* v279: Grabsteine beim Aktualisieren wegraeumen.
