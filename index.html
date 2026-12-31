@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#C84B31">
-<title>eatDeSi POS v613</title>
+<title>eatDeSi POS v614</title>
 <script>/* ═══ v523: jsPDF 2.5.1 FEST EINGEBAUT ═══
    Bisher kam jsPDF von cdnjs.cloudflare.com. In der Android-App
    wurde es nicht geladen - der Bewirtungsbeleg ging deshalb als
@@ -12313,7 +12313,7 @@ function FispaySchalterBox(props){
     /*#__PURE__*/React.createElement("div", {
       style:{ fontSize:10, color:"#607d8b", marginTop:5, lineHeight:1.5 } },
       an ? "Jede Barzahlung wird signiert und trägt die TSE-Angaben auf dem Bon. "
-         + "Kartenzahlungen laufen weiter wie bisher — das Terminal fehlt noch."
+         + "Kartenzahlungen werden ebenso signiert — ein Terminal ist dafür nicht nötig."
          : "Der Schalter gilt nur für dieses Gerät. Solange er aus ist, bleibt alles wie bisher."),
 
     /* ═══ v577: ZU WELCHEM STANDORT GEHÖRT DIESE TSE? ═══
@@ -14291,6 +14291,67 @@ window.belksTischDa = function(tid){
       && !(typeof tid === 'number' && isNaN(tid));
 };
 
+/* ═══ v614: EIN TAGESABSCHLUSS IST KEINE ZWISCHENRECHNUNG ═══
+   Der gedruckte Z-Bon vom 31.12. trug im Kopf:
+       TAGESABSCHLUSS
+       Beleg:   Zwischenrechnung
+       Tisch:   31.12.2026
+   Beides falsch, und beides aus derselben Ursache: der Z-Bon laeuft
+   durch die Kundenbeleg-Vorlage. Die bekommt bonNr = "-" und faellt
+   deshalb auf "Zwischenrechnung" zurueck (v355/v356, dort richtig),
+   und sie schreibt das mitgegebene Label in die Tisch-Zeile - beim
+   Abschluss ist das Label aber ein Datum.
+   Der Inhalt darunter stimmt; die Ueberschrift widerspricht ihm. Fuer
+   einen Pruefer ist genau das eine Stolperstelle.
+   Ein Abschluss hat keine Belegnummer. Statt eine zu erfinden oder
+   ihn "Zwischenrechnung" zu nennen, bleibt die Zeile weg - der Titel
+   sagt schon, was der Zettel ist. */
+window.belksBelegKopf = function(titel, bonNr, label){
+  var istAbschluss = /TAGESABSCHLUSS/i.test(String(titel == null ? '' : titel));
+  var nr = (bonNr !== null && bonNr !== undefined && String(bonNr) !== ''
+            && String(bonNr) !== '-') ? String(bonNr) : null;
+  var k = { beleg: null, labelName: 'Tisch:' };
+  if (nr) {
+    /* v356: B- ist eine Bestellung, ohne Praefix ein bezahlter Beleg. */
+    k.beleg = { name: (nr.indexOf('B-') === 0 ? 'Bestell-Nr:' : 'Bon-Nr:'), wert: nr };
+  } else if (!istAbschluss) {
+    k.beleg = { name: 'Beleg:', wert: 'Zwischenrechnung' };
+  }
+  if (istAbschluss) {
+    /* Ein Tag ist ein Tag, eine Woche ein Zeitraum. */
+    k.labelName = /^\d{1,2}\.\d{1,2}\.\d{4}$/.test(String(label == null ? '' : label).trim())
+      ? 'Tag:' : 'Zeitraum:';
+  }
+  return k;
+};
+
+/* ═══ v614: ZWEI SAETZE UEBER DENSELBEN BELEG ═══
+   Auf der TSE-Seite stand am 31.12. oben
+       "1 müssen geprüft werden — bei FISPAY könnte schon etwas liegen."
+   und zehn Zeilen darunter, im Kasten der Ausfaelle,
+       "nachsigniert wird nicht mehr. Das ist die vorgeschriebene
+        Behandlung, KEIN OFFENER PUNKT."
+   Beides ueber denselben einen Beleg. Der Kasten sagte seinen Satz
+   immer, ohne hinzusehen, was tatsaechlich ansteht.
+   Derselbe Fehler wie in v595: eine Behauptung ohne Grundlage. Der
+   Satz stimmt - aber nur fuer Belege, bei denen wirklich nichts mehr
+   zu tun ist. */
+window.belksAusfallEinleitung = function(n){
+  var kopf = 'Diese Belege wurden lokal signiert, weil die TSE in dem Moment nicht '
+           + 'erreichbar war. Sie sind g\u00FCltig gebucht. ';
+  var offen = [];
+  if (n && n.sicher)   offen.push('nachsigniert');
+  if (n && n.ungewiss) offen.push('gepr\u00FCft');
+  if (!offen.length) {
+    return kopf + 'Der Ausfall muss dokumentiert bleiben: der Ausfallvermerk auf dem '
+      + 'Bon gilt, nachsigniert wird nicht mehr. Das ist die vorgeschriebene '
+      + 'Behandlung, kein offener Punkt.';
+  }
+  return kopf + 'Ein Teil davon wird noch ' + offen.join(' oder ')
+    + ' \u2014 die Zeile dar\u00FCber sagt, welche. F\u00FCr alle \u00FCbrigen bleibt der '
+    + 'Ausfallvermerk auf dem Bon stehen, nachsigniert wird nicht mehr.';
+};
+
 /* ═══ v612: EINE PRUEFUNG, DIE SCHWEIGT, IST KEINE PRUEFUNG ═══
    Am 30.12. lief auf dem Geraet v609, obwohl laengst eine neuere Datei
    hochgeladen war. Abdullah tippte auf Aktualisieren - und es passierte
@@ -14345,7 +14406,11 @@ window.belksVersionsText = function(b){
   }
   return 'Hier l\u00E4uft ' + b.hier + ', und auf dem Server liegt ebenfalls ' + b.server + '.\n\n'
     + 'Hast du gerade eine neuere Datei hochgeladen, ist sie noch nicht angekommen: '
-    + 'GitHub braucht meist 1\u20132 Minuten, und manchmal h\u00E4lt das Ger\u00E4t die alte Datei fest.\n\n'
+    + 'GitHub Pages baut die Seite erst neu \u2014 das dauert rund 10 MINUTEN. Vorher liefert '
+    + 'der Server weiter die vorige Fassung aus, auch an diese Pr\u00FCfung. Steht es im Repo '
+    + 'schon richtig, dann einfach abwarten.\n\n'
+    + 'Seltener h\u00E4lt das Ger\u00E4t die alte Datei fest. Daf\u00FCr steht im Men\u00FC '
+    + '\u201EProgramm neu laden (Speicher leeren)\u201C.\n\n'
     + 'Trotzdem neu laden?';
 };
 
@@ -15956,12 +16021,11 @@ function printBon(title, lines, label, bonNr, now, deliveryInfo, printerCfg, tse
     ${_istStation ? `
     <div class="center bold" style="font-size:14px">${label}</div>
     <div class="line"></div>${lines}` : `
-    ${bonNr && bonNr !== '-' ? `<div class="row info-row"><span>${String(bonNr).indexOf('B-')===0 ? 'Bestell-Nr:' : 'Bon-Nr:'}</span><span>${bonNr}</span></div>`
-      /* v356: B- ist eine Bestellung, ohne Praefix ein bezahlter Beleg,
-         nichts davon ein reiner Entwurf. Drei Zustaende, drei Woerter. */
-      : `<div class="row info-row"><span>Beleg:</span><span>Zwischenrechnung</span></div>`}
-    <div class="row info-row"><span>Datum:</span><span>${fmtD(now)} ${fmtT(now)}</span></div>
-    <div class="row info-row"><span>Tisch:</span><span>${window.belksBonLabel(label)}</span></div>
+    ${(function(){ var _k = window.belksBelegKopf(title, bonNr, label); return (_k.beleg
+      ? `<div class="row info-row"><span>${_k.beleg.name}</span><span>${_k.beleg.wert}</span></div>`
+      : '')
+      + `<div class="row info-row"><span>Datum:</span><span>${fmtD(now)} ${fmtT(now)}</span></div>`
+      + `<div class="row info-row"><span>${_k.labelName}</span><span>${window.belksBonLabel(label)}</span></div>`; })()}
     ${deliveryBlock}
     <div class="line"></div>
     <div class="row eur-note"><span>Artikel</span><span>EUR</span></div>${lines}`}
@@ -16453,12 +16517,11 @@ function BonModal({
     <div class="center" style="font-size:11px">${printerSettings?.phone || "05621 9449087"}</div>
     <div class="line"></div>
     <div class="center bold" style="margin:3px 0">${title}</div>
-    ${bonNr && bonNr !== '-' ? `<div class="row info-row"><span>Bon-Nr:</span><span>${bonNr}</span></div>`
-      /* v355: Ohne Zahlung gibt es keine Belegnummer. Statt einer
-         erfundenen Nummer steht hier, was der Zettel wirklich ist. */
-      : `<div class="row info-row"><span>Beleg:</span><span>Zwischenrechnung</span></div>`}
-    <div class="row info-row"><span>Datum:</span><span>${fmtD(now)} ${fmtT(now)}</span></div>
-    <div class="row info-row"><span>Tisch:</span><span>${window.belksBonLabel(label)}</span></div>
+    ${(function(){ var _k = window.belksBelegKopf(title, bonNr, label); return (_k.beleg
+      ? `<div class="row info-row"><span>${_k.beleg.name}</span><span>${_k.beleg.wert}</span></div>`
+      : '')
+      + `<div class="row info-row"><span>Datum:</span><span>${fmtD(now)} ${fmtT(now)}</span></div>`
+      + `<div class="row info-row"><span>${_k.labelName}</span><span>${window.belksBonLabel(label)}</span></div>`; })()}
     ${deliveryBlock}
     <div class="line"></div>
     <div class="row eur-note"><span>Artikel</span><span>EUR</span></div>${lines}
@@ -33703,7 +33766,7 @@ function DashboardView({ completedOrders, tableOrders, takeaway, floors, expense
       React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center" } },
         React.createElement("div", null,
           React.createElement("div", { style:{ fontSize:13, opacity:0.8, marginBottom:2 } }, greeting + " 👋"),
-          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v613"))),
+          React.createElement("div", { style:{ fontSize:22, fontWeight:800, letterSpacing:-0.5 } }, tenantDisplayName()+" POS ", React.createElement("span", { style:{ fontSize:13, fontWeight:600, opacity:0.85 } }, ("v614"))),
           React.createElement("div", { style:{ fontSize:11, opacity:0.7, marginTop:2 } }, todayStr + " · " + now)
         ),
         React.createElement("div", { style:{ textAlign:"right" } },
@@ -38764,7 +38827,7 @@ function TSESetupView() {
     ausfaelle.length > 0 ? R.createElement('div', { style:{ background:'#fff', borderRadius:12, padding:16, border:'2px solid #ef9a9a', marginBottom:12 } },
       R.createElement('div', { style:{ fontWeight:800, marginBottom:10, fontSize:14, color:'#c62828' } }, '⚠️ TSE-Ausfälle (' + ausfaelle.length + ')'),
       R.createElement('div', { style:{ fontSize:12, color:'#888', marginBottom:10, lineHeight:1.5 } },
-        'Diese Belege wurden lokal signiert, weil die TSE in dem Moment nicht erreichbar war. Sie sind gültig gebucht - der Ausfall muss aber dokumentiert bleiben. „Dokumentiert" heißt: der Ausfallvermerk auf dem Bon gilt, nachsigniert wird nicht mehr. Das ist die vorgeschriebene Behandlung, kein offener Punkt.'),
+        window.belksAusfallEinleitung(_nachsig)),   /* v614 */
       R.createElement('div', { style:{ maxHeight:220, overflowY:'auto' } },
         ausfaelle.slice().reverse().map(function(a, i){
           var d = new Date(a.zeit);
